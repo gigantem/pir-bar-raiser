@@ -138,48 +138,69 @@ def _finding_key(finding: dict[str, Any]) -> tuple[str, str, str, str, str]:
 
 
 def findings_from_gap_report(report_path: Path, packet_path: Path) -> list[dict[str, Any]]:
-    """The findings of `packet_path`, once its gap report is shown to say what the validator says now.
+    """The findings of `packet_path`, once its verdict-v1 gap report is shown to say what the validator says now.
 
     A gap report is an input someone else wrote, and the interview puts its text in front of the
     owner and the next agent. So the packet is validated afresh and the report must match that run
     finding for finding (rule, severity, section, message, path); a stale or altered report is refused,
     and what is returned is the validator's own findings, never the report's text."""
     try:
-        report = json.loads(report_path.read_text(encoding="utf-8"))
+        report = validate_pir.parse_json_document(report_path)
     except json.JSONDecodeError as exc:
         raise pir_interview.InterviewError(f"{report_path}: not valid JSON ({exc})") from exc
-    entries = report.get("packets") if isinstance(report, dict) else None
-    if not isinstance(entries, list):
-        raise pir_interview.InterviewError(f"{report_path}: not a gap report (no 'packets' list)")
+    except ValueError as exc:
+        raise pir_interview.InterviewError(str(exc)) from exc
+    if not isinstance(report, list):
+        raise pir_interview.InterviewError(
+            f"{report_path}: not a verdict-v1 gap report (expected JSON array)"
+        )
     wanted = packet_path.resolve()
     matches = [
         entry
-        for entry in entries
+        for entry in report
         if isinstance(entry, dict)
-        and isinstance(entry.get("packet"), str)
-        and Path(entry["packet"]).resolve() == wanted
+        and isinstance(entry.get("subject_path"), str)
+        and Path(entry["subject_path"]).resolve() == wanted
     ]
     if not matches:
-        listed = ", ".join(str(e.get("packet")) for e in entries if isinstance(e, dict)) or "nothing"
+        listed = (
+            ", ".join(
+                str(e.get("subject_path"))
+                for e in report
+                if isinstance(e, dict) and isinstance(e.get("subject_path"), str)
+            )
+            or "nothing"
+        )
         raise pir_interview.InterviewError(
             f"{report_path} has no entry for {packet_path} (it covers: {listed})"
         )
     if len(matches) > 1:
         raise pir_interview.InterviewError(f"{report_path} has {len(matches)} entries for {packet_path}")
-    findings = matches[0].get("findings")
+    entry = matches[0]
+    if entry.get("status") == "ERROR":
+        raise pir_interview.InterviewError(
+            f"{report_path}: entry for {packet_path} has status 'ERROR'; nothing was validated"
+        )
+    findings = entry.get("findings")
     if not isinstance(findings, list):
         raise pir_interview.InterviewError(f"{report_path}: entry for {packet_path} has no findings list")
+    severity_map = {"BLOCKER": "error", "WARNING": "warning"}
     normalised: list[dict[str, Any]] = []
     for finding in findings:
         if not isinstance(finding, dict):
             raise pir_interview.InterviewError(f"{report_path}: a finding is not a mapping")
-        for field in ("rule", "severity", "section", "message"):
+        for field in ("rule_id", "severity", "section", "message"):
             if not isinstance(finding.get(field), str):
                 raise pir_interview.InterviewError(f"{report_path}: a finding lacks '{field}'")
+        mapped_severity = severity_map.get(finding["severity"])
+        if mapped_severity is None:
+            raise pir_interview.InterviewError(
+                f"{report_path}: a finding has unsupported severity {finding['severity']!r}"
+            )
         normalised.append(
             {
-                "rule": finding["rule"],
-                "severity": finding["severity"],
+                "rule": finding["rule_id"],
+                "severity": mapped_severity,
                 "section": finding["section"],
                 "message": finding["message"],
                 "path": str(finding.get("path") or ""),
@@ -400,6 +421,11 @@ def generate(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
     return interview, serialise(interview)
 
 
+def _write_output_file(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     try:
@@ -434,7 +460,11 @@ def main(argv: list[str]) -> int:
         return 1
 
     if args.output:
-        Path(args.output).write_text(text, encoding="utf-8")
+        try:
+            _write_output_file(Path(args.output), text)
+        except OSError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
     else:
         sys.stdout.write(text)
     counts = interview["counts"]

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.com/schemas/pir-review.schema.json",
   "title": "PIR Reviewer Findings",
-  "description": "One reviewer's findings on one PIR packet at one review stage. The schema owns shape; tools/validate_pir_review.py owns the semantics: the counts equal the findings, the status follows from them (FAIL exactly when an unwaived blocker exists), the subject resolves and names the packet it points at, the gate evidence matches a fresh validator run when the packet is unchanged, a review cannot PASS a packet the gate rejects, a passing review names a packet whose current bytes it reviewed, every template section carries a coverage judgement, no judgement sentinel remains, and the reviewer's prose is blameless. additionalProperties is false everywhere so a scaffold (which carries a _scaffold block) is structurally inadmissible as a review.",
+  "description": "One reviewer's findings on one PIR packet at one review stage. The schema owns shape; tools/validate_pir_review.py owns the semantics: the counts equal the findings, the status follows from them (FAIL exactly when an unwaived blocker exists), the subject resolves and names the packet it points at, the gate evidence matches a fresh validator run when the packet is unchanged, a review cannot PASS a packet the gate rejects, a passing review names a packet whose current bytes it reviewed, every template section carries a coverage judgement, every packet item carries a recorded judgement (checks) whose verdicts agree with the findings, no judgement sentinel remains, and the reviewer's prose is blameless. additionalProperties is false everywhere so a scaffold (which carries a _scaffold block) is structurally inadmissible as a review.",
   "type": "object",
   "required": [
     "subject",
@@ -16,7 +16,8 @@
     "non_blocker_count",
     "waiver_count",
     "findings",
-    "coverage"
+    "coverage",
+    "checks"
   ],
   "additionalProperties": false,
   "properties": {
@@ -85,12 +86,45 @@
       "additionalProperties": { "type": "string", "minLength": 10 },
       "description": "The record that the checklist was walked: one entry per template section in catalogs/pir-section-expectations.yaml (document_control through cross_cutting), each the reviewer's one-line judgement of that section after reading it. tools/validate_pir_review.py requires exactly the catalog's sections and rejects a stock non-judgement ('OK', 'Looks good', 'No issues'). A review with no findings still says what was checked."
     },
+    "checks": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/check" },
+      "description": "The recorded judgements: one per packet item, keyed by the item's id (RC-A, LL-1, CA-2, AI-3, Q-001) or, for an item without one, its JSON pointer (/summary, /customer_impact, /response_analysis/missed/0, /review/stages/1). The scaffold renders every key with the sentinel; tools/validate_pir_review.py requires exactly the packet's items while the revision is current, a basis that records a judgement, a finding behind every not_met, and no blocker on a met item. catalogs/pir-review-checks.yaml says what met means for each kind."
+    },
     "notes": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
     }
   },
   "$defs": {
+    "check": {
+      "type": "object",
+      "required": ["kind", "verdict", "basis"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "customer_impact",
+            "missed_area",
+            "five_whys_chain",
+            "lesson",
+            "corrective_action",
+            "action_item",
+            "review_stage",
+            "open_question"
+          ],
+          "description": "The kind of item, as the scaffold derived it; the catalog entry of that kind says what met means."
+        },
+        "verdict": { "type": "string", "enum": ["met", "not_met"] },
+        "basis": {
+          "type": "string",
+          "minLength": 10,
+          "description": "What in the packet or its sources shows the verdict, in the reviewer's own words; a not_met names the finding that carries the required fix."
+        }
+      }
+    },
     "finding": {
       "type": "object",
       "required": ["id", "severity", "category", "section", "target", "evidence", "rationale", "required_fix"],

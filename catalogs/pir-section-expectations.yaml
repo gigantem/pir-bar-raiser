@@ -38,6 +38,7 @@ sections:
       - PIR-TIME-ORDER
       - PIR-TIMESTAMPS-COLLAPSED
       - PIR-TIMINGS-DECLARED
+      - PIR-TIMINGS-ZERO
       - PIR-DUE-DRAFT-LATE
       - PIR-DUE-PUBLISH-LATE
       - PIR-DUE-BEFORE-INCIDENT
@@ -311,6 +312,7 @@ sections:
       - PIR-AI-CA-UNKNOWN
       - PIR-CA-NO-AI
       - PIR-AI-VAGUE
+      - PIR-AI-VAGUE-LATER-SENTENCE
       - PIR-AI-NOT-AGREED
       - PIR-AI-DUE-BEFORE-INCIDENT
       - PIR-AI-DUE-FAR
@@ -338,6 +340,8 @@ sections:
     template_guidance: "Do multiple reviews: team, then GO, and executive GO where warranted. Align with customers and stakeholders before any wider presentation so there are no surprises. Record who reviewed (by role), when, and what changed. Reviewers focus on timeline, impact and metrics, Five Whys and solutions, whether action items can prevent repeat issues, and whether due dates are in place. See Appendix B."
     rules:
       - PIR-GO-REVIEW-NO-TEAM
+      - PIR-REVIEW-BEFORE-MITIGATION
+      - PIR-REVIEW-STAGE-ORDER
       - PIR-PUBLISHED-NO-REVIEW
       - PIR-PUBLISHED-OPEN-QUESTION
   - id: cross_cutting
@@ -348,11 +352,13 @@ sections:
       The PIR is blameless throughout: it describes processes, not people, and the blame
       lexicon (catalogs/blame-lexicon.yaml) is a blocker in any prose field. Identifiers are
       unique. Every accountable party (PIR owner, action-item owner, question owner) is a
-      person or a team, never a placeholder.
+      person or a team, never a placeholder. No field carries placeholder text (TBD, a
+      HUMAN_CONFIRM left in, "to be determined"): a gap is left absent so it is asked about.
     common_mistakes:
       - "\"Human error\" in a root cause."
       - Two action items with the same id after a copy-paste.
       - An owner of "TBD".
+      - A root cause or lesson left as "TBD after further analysis".
     example: >-
       Not "the engineer carelessly raised the limit" but "the concurrency limit was raised
       without a corresponding pool change; nothing documents or enforces the relationship".
@@ -364,6 +370,8 @@ sections:
       - PIR-SCHEMA
       - PIR-BLAME-LANGUAGE
       - PIR-ID-DUPLICATE
+      - PIR-ID-AMBIGUOUS
       - PIR-OWNER-PLACEHOLDER
       - PIR-DATE-INVALID
       - PIR-EVIDENCE-PLACEHOLDER
+      - PIR-PLACEHOLDER-TEXT

@@ -299,13 +299,14 @@
 
 ### all. Whole document (writing order 99)
 
-**What good looks like.** The PIR is blameless throughout: it describes processes, not people, and the blame lexicon (catalogs/blame-lexicon.yaml) is a blocker in any prose field. Identifiers are unique. Every accountable party (PIR owner, action-item owner, question owner) is a person or a team, never a placeholder.
+**What good looks like.** The PIR is blameless throughout: it describes processes, not people, and the blame lexicon (catalogs/blame-lexicon.yaml) is a blocker in any prose field. Identifiers are unique. Every accountable party (PIR owner, action-item owner, question owner) is a person or a team, never a placeholder. No field carries placeholder text (TBD, a HUMAN_CONFIRM left in, "to be determined"): a gap is left absent so it is asked about.
 
 **Common mistakes.**
 
 - "Human error" in a root cause.
 - Two action items with the same id after a copy-paste.
 - An owner of "TBD".
+- A root cause or lesson left as "TBD after further analysis".
 
 **Example.** Not "the engineer carelessly raised the limit" but "the concurrency limit was raised without a corresponding pool change; nothing documents or enforces the relationship".
 

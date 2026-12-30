@@ -15,8 +15,9 @@ the review history.
 # link, and under the review naming convention.
 python tools/render_pir_review_scaffold.py pirs/<stem>.yaml --review-stage go \
   --output /tmp/<stem>.scaffold.json
-# ... replace every ASSESSOR_JUDGEMENT_REQUIRED with a judgement, delete the _scaffold block,
-#     save as reviews/<stem>/<ts>-pir-reviewer.json ...
+# ... replace every ASSESSOR_JUDGEMENT_REQUIRED with a judgement (the status, the summary, the
+#     counts, the findings, one coverage entry per section and one check per packet item), delete
+#     the _scaffold block, save as reviews/<stem>/<ts>-pir-reviewer.json ...
 python tools/validate_pir_review.py reviews/<stem>/<ts>-pir-reviewer.json
 ```
 
@@ -26,9 +27,22 @@ waiver); no sentinel remains; `subject.path` resolves and `subject.id` is what t
 while `subject.revision` equals the packet's current digest, `gate_evidence` must equal a fresh run
 of the validator; a review cannot `PASS` a packet the gate rejects; `coverage` has one judgement
 per template section saying what was checked and found (never a stock "OK" or "Looks good"); the
-reviewer's prose (summary, coverage, notes, findings, waivers) is blameless; and an artifact
-under `reviews/` is filed as `reviews/<stem>/<YYYYMMDDTHHMMSSZ>-<reviewer>.json` and reviews
-`pirs/<stem>.yaml`. A review's stage may not be ahead of the packet's status: a `team` review
+reviewer's prose (summary, coverage, notes, findings, waivers, the basis of each check) is blameless,
+and the reviewer's own words carry no placeholder mark (a finding's `evidence` and `target` may quote
+the packet's); `checks` records one judgement per packet item (the summary, the customer impact,
+each missed area, Five Whys chain, lesson, corrective action, action item, review stage and open
+question, keyed by the item's id or, where it has none, its JSON pointer), each `met` or `not_met`
+with the basis the reviewer formed it on, judged by what `catalogs/pir-review-checks.yaml` says
+"met" means for that kind of item: the set is exactly the packet's items while the revision is
+current (REVIEW-CHECK-MISSING, REVIEW-CHECK-UNKNOWN), a basis is never a stock "Looks good"
+(REVIEW-CHECK-BASIS), a `not_met` item is the target of a finding that carries its required fix
+(REVIEW-CHECK-UNFOUND), and a `met` item is not the target of a blocker (REVIEW-CHECK-CONTRADICTED);
+a
+waiver is accepted by a named person or team, never the `pir-reviewer` persona; a passing review
+names every rule the gate warns on, in a finding or a coverage entry, and is warned when a ledger it
+cites still has open questions; and an artifact under `reviews/` is filed as
+`reviews/<stem>/<YYYYMMDDTHHMMSSZ>-<reviewer>.json` and reviews `pirs/<stem>.yaml`, whether or not
+that packet exists. A review's stage may not be ahead of the packet's status: a `team` review
 needs the packet at `in_team_review` or later, a `go` or `exec_go` review at `in_go_review` or later
 (REVIEW-STAGE-AHEAD); a `readiness` review fits any status, so a published PIR can still be audited.
 

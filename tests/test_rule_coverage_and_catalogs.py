@@ -11,6 +11,7 @@ import pytest
 import report_rule_coverage
 import validate_catalogs
 import validate_pir
+import validate_pir_review
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +38,30 @@ def test_a_rule_filed_under_the_wrong_section_is_reported(monkeypatch, capsys) -
     assert (
         "PIR-AI-VAGUE under action_items but the validator assigns it to summary" in capsys.readouterr().out
     )
+
+
+def test_a_review_check_kind_without_a_catalog_entry_is_reported(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(validate_pir_review, "ITEM_KINDS", (*validate_pir_review.ITEM_KINDS, "timeline_row"))
+    assert validate_catalogs.main() == 1
+    out = capsys.readouterr().out
+    assert "renders a timeline_row judgement but the catalog says nothing about it" in out
+    assert "$defs.check.properties.kind.enum" in out
+
+
+def test_a_catalog_entry_for_a_kind_the_scaffold_never_renders_is_reported(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(validate_pir_review, "ITEM_KINDS", validate_pir_review.ITEM_KINDS[:-1])
+    assert validate_catalogs.main() == 1
+    assert "kind open_question is one the review scaffold never renders" in capsys.readouterr().out
+
+
+def test_every_review_check_entry_carries_worked_examples_both_ways() -> None:
+    data = yaml.safe_load(validate_catalogs.REVIEW_CHECKS_PATH.read_text(encoding="utf-8"))
+    kinds = [entry["kind"] for entry in data["checks"]]
+    assert kinds == list(validate_pir_review.ITEM_KINDS)
+    for entry in data["checks"]:
+        assert entry["examples_met"] and entry["examples_not_met"], entry["kind"]
+        for example in entry["examples_met"] + entry["examples_not_met"]:
+            assert example["text"].strip() and example["why"].strip(), entry["kind"]
 
 
 @pytest.fixture(scope="module")

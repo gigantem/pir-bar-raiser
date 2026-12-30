@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "Impact, detection, cause and mitigation at one instant, resolution later: a near miss, or a lifecycle typed as one moment. A warning for a person to weigh."
+base: examples/good/order-capture-pool-exhaustion.yaml
+expect_warnings: [PIR-TIMINGS-ZERO]
+mutations:
+  - {op: remove, path: /key_timings}
+  - {op: replace, path: /document_control/timestamps/detected_at, value: "2026-09-03T09:12:00+10:00"}
+  - {op: replace, path: /document_control/timestamps/cause_confirmed_at, value: "2026-09-03T09:12:00+10:00"}
+  - {op: replace, path: /document_control/timestamps/mitigated_at, value: "2026-09-03T09:12:00+10:00"}

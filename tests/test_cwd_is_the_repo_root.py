@@ -110,7 +110,7 @@ def test_a_review_resolves_its_subject_from_the_workspace(workspace: Path, monke
     assert validate_pir_review.main([str(artifact)]) == 0
     monkeypatch.chdir(workspace.parent)
     assert validate_pir_review.main([str(artifact)]) == 1
-    assert "REVIEW-SUBJECT-UNRESOLVED" in capsys.readouterr().err
+    assert "REVIEW-SUBJECT-UNRESOLVED" in capsys.readouterr().out
 
 
 def test_from_elsewhere_the_same_packet_is_recorded_as_given(

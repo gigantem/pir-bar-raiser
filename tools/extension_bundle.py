@@ -38,6 +38,9 @@ SURFACES = REPO_ROOT / "assistant"
 
 #: The tools the surfaces invoke, plus the modules they import; `verify` proves the closure.
 RUNTIME_TOOLS = (
+    "safe_loader.py",
+    "lexicon_matcher.py",
+    "verdict_v1.py",
     "validate_pir.py",
     "json_pointer.py",
     "pir_interview.py",
@@ -505,7 +508,7 @@ def smoke(target: Path, python: str, prefix: str) -> list[str]:
 
         def expect(label: str, result: subprocess.CompletedProcess[str], code: int) -> bool:
             if result.returncode != code:
-                tail = (result.stderr or result.stdout).strip().splitlines()[-3:]
+                tail = (result.stderr + result.stdout).strip().splitlines()[-3:]
                 problems.append(
                     f"smoke: {label} exited {result.returncode}, expected {code}: {' | '.join(tail)}"
                 )

@@ -18,12 +18,29 @@ A passing review must be verifiable: with no revision, a
 stale one, or an external subject, nothing here can show the gate passed the packet it names, so
 PASS and PASS_WITH_WAIVERS are errors there.
 
+The reviewer's own words are held to the PIR's standards: blameless, and finished (no placeholder
+mark outside the evidence that quotes the packet). A waiver is accepted by a named person or team,
+never the reviewer persona that found the risk. A passing review names every rule the gate warns
+on, and is warned when a ledger it relies on still has open questions.
+
+The judgements the gate cannot make are recorded one per packet item (`checks`): the summary, the
+customer impact, each missed area, Five Whys chain, lesson, corrective action, action item, review
+stage and open question, keyed by the item's id or, where it has none, its JSON pointer. Each
+carries a verdict (met or not_met) and the basis the reviewer formed it on, held to what
+catalogs/pir-review-checks.yaml says "met" means for that kind of item. The validator holds the key
+set to the packet's items while the revision is current, refuses a basis that records no judgement,
+and reads the verdicts against the findings: a not_met item is the target of a finding, and a met
+item is not the target of a blocker. What it cannot tell is a false met from a true one; that is
+the reviewer's judgement, and the signer reads it.
+
 A scaffold (tools/render_pir_review_scaffold.py) cannot pass here: its `_scaffold` block fails
 the schema and its ASSESSOR_JUDGEMENT_REQUIRED sentinels fail REVIEW-SENTINEL, which exists so
 that a sentinel typed into a string field that happens to satisfy minLength is still caught.
 
 Exit 0 when every artifact passes; 1 otherwise, listing each finding; 2 when it could not run (a
-wrong argument, an unreadable schema, or an artifact that cannot be opened).
+wrong argument, an unreadable schema, an artifact that cannot be opened, or a fault in the validator
+itself, when that artifact's findings are incomplete). Each verdict and its findings are printed on
+stdout; progress and the reason a run stopped go to stderr.
 """
 
 from __future__ import annotations
@@ -33,17 +50,34 @@ import hashlib
 import json
 import re
 import sys
+import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
-from jsonschema import Draft202012Validator
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pir_interview
-import validate_pir
+import lexicon_matcher
+import verdict_v1
 
+try:
+    import pir_interview
+    import safe_loader
+    import validate_pir
+    import validate_pir_ledger
+    import yaml
+    from jsonschema import Draft202012Validator
+except ImportError as _imp_exc:
+    if __name__ == "__main__":
+        print(
+            f"ERROR: missing required runtime dependency ({_imp_exc.name or _imp_exc}); "
+            "install the PIR requirements before running validate_pir_review.py",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+    raise
+
+TOOL_VERSION = "0.3.0"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCHEMA_PATH = REPO_ROOT / "schemas" / "pir-review.schema.json"
 ERROR = validate_pir.ERROR
@@ -51,9 +85,29 @@ WARNING = validate_pir.WARNING
 EXTERNAL_PREFIX = "external:"
 DIGEST_PREFIX = "packet-sha256:"
 JUDGEMENT = "ASSESSOR_JUDGEMENT_REQUIRED"
-#: The sentinel however it is cased or separated ("assessor judgement required", "Assessor-Judgement_Required"):
-#: retyping it is not forming the judgement it marks.
-JUDGEMENT_MARK = re.compile(r"assessor[\s_-]*judge?ment[\s_-]*required", re.IGNORECASE)
+#: The sentinel however it is cased, separated or shortened ("assessor judgement required",
+#: "ASSESSOR JUDGEMENT NEEDED", "ASSESSOR_JUDGEMENT_REQ."), its tail in capitals ("JUDGEMENT_REQUIRED
+#: here") and the angle-bracket form of the same mark ("<judgement here>"): retyping it is not forming
+#: the judgement it marks. Prose about a judgement ("no further judgement needed", "p99 < 1% on my
+#: judgement > 200 ms") is not the mark: without "assessor" only capitals count, and the brackets hold
+#: a few words, nothing else. Every alternative is bounded, so a long string is scanned in linear time.
+JUDGEMENT_MARK = re.compile(
+    r"(?i:assessor[\s_-]*judge?ment[\s_-]*(?:required|needed|req)\b)"
+    r"|JUDGE?MENT[\s_-]*(?:REQUIRED|NEEDED|REQ)\b"
+    r"|(?i:<[\w\s-]{0,40}judge?ment[\w\s-]{0,40}>)"
+)
+
+
+def judgement_mark(text: str) -> bool:
+    """Whether `text` carries the sentinel, read through the packet validator's folding, so a
+    zero-width space or a lookalike letter inside it does not hide it."""
+    return JUDGEMENT_MARK.search(validate_pir.fold(text)) is not None
+
+
+#: The reviewer persona's own name, read through the lexicon's folding (case, invisible characters,
+#: lookalikes, any separator or none). It may form the judgements, but a waiver accepts a residual
+#: risk on someone's behalf, and the persona that found it cannot.
+REVIEWER_PERSONA = re.compile(r"(?<![a-z0-9])pir[\s.]*reviewers?(?![a-z0-9])", re.IGNORECASE)
 #: reviews/<stem>/<YYYYMMDDTHHMMSSZ>-<reviewer>.json, the filing convention in reviews/README.md.
 FILING_NAME = re.compile(r"^\d{8}T\d{6}Z-[a-z0-9-]+\.json$")
 
@@ -78,7 +132,35 @@ RULES: dict[str, str] = {
     "REVIEW-PARTY-PLACEHOLDER": ERROR,
     "REVIEW-FILING": ERROR,
     "REVIEW-COVERAGE": ERROR,
+    "REVIEW-WAIVER-PARTY": ERROR,
+    "REVIEW-PLACEHOLDER-TEXT": ERROR,
+    "REVIEW-WARNING-UNADDRESSED": ERROR,
+    "REVIEW-LEDGER-OPEN": WARNING,
+    "REVIEW-LEDGER-AFTER-FILING": WARNING,
+    "REVIEW-CHECK-MISSING": ERROR,
+    "REVIEW-CHECK-UNKNOWN": ERROR,
+    "REVIEW-CHECK-BASIS": ERROR,
+    "REVIEW-CHECK-UNFOUND": ERROR,
+    "REVIEW-CHECK-CONTRADICTED": ERROR,
 }
+
+#: The packet items a reviewer records one judgement on, in the order the review checklist walks
+#: them: the kind, the pointer segments to the value or list, and whether its entries carry an id.
+#: catalogs/pir-review-checks.yaml says what "met" means for each kind; tools/validate_catalogs.py
+#: holds the catalog and the review schema to exactly these kinds.
+ITEM_SOURCES: tuple[tuple[str, tuple[str, ...], bool], ...] = (
+    ("summary", ("summary",), False),
+    ("customer_impact", ("customer_impact",), False),
+    ("missed_area", ("response_analysis", "missed"), False),
+    ("five_whys_chain", ("five_whys",), True),
+    ("lesson", ("lessons",), True),
+    ("corrective_action", ("corrective_actions",), True),
+    ("action_item", ("action_items",), True),
+    ("review_stage", ("review", "stages"), False),
+    ("open_question", ("review", "open_questions"), True),
+)
+ITEM_KINDS: tuple[str, ...] = tuple(kind for kind, _, _ in ITEM_SOURCES)
+VERDICTS = ("met", "not_met")
 
 
 @dataclass(frozen=True)
@@ -112,6 +194,58 @@ class Findings:
         return [f for f in self.items if f.severity == WARNING]
 
 
+@dataclass(frozen=True)
+class Item:
+    """One packet item the review judges: its check key (the id, or the pointer when it has none),
+    its kind, and the `$.` path and the pointer a finding's `target` may name it by."""
+
+    key: str
+    kind: str
+    path: str
+    pointer: str
+
+
+def pointer_path(pointer: str) -> str:
+    """An RFC 6901 pointer in the `$.` form findings and validator paths use: /a/b/0 -> $.a.b[0]."""
+    path = "$"
+    for segment in pointer.split("/")[1:]:
+        path += f"[{segment}]" if segment.isdigit() else f".{segment}"
+    return path
+
+
+def review_items(packet: dict[str, Any]) -> list[Item]:
+    """Every item of `packet` a review records a judgement on, in checklist order. An entry whose id
+    is not a unique non-empty string, or looks like a pointer, is keyed by its pointer, so a packet the
+    gate also rejects still has a well-defined item set."""
+    items: list[Item] = []
+    seen: set[str] = set()
+    for kind, where, has_id in ITEM_SOURCES:
+        node: Any = packet
+        for part in where[:-1]:
+            node = validate_pir.mapping(node).get(part)
+        parent = validate_pir.mapping(node)
+        pointer = "/" + "/".join(where)
+        if not has_id and kind in ("summary", "customer_impact"):
+            if where[-1] in parent:
+                items.append(Item(pointer, kind, pointer_path(pointer), pointer))
+                seen.add(pointer)
+            continue
+        for index, entry in enumerate(validate_pir.sequence(parent.get(where[-1]))):
+            entry_pointer = f"{pointer}/{index}"
+            identifier = entry.get("id") if has_id and isinstance(entry, dict) else None
+            key = entry_pointer
+            if (
+                isinstance(identifier, str)
+                and identifier
+                and not identifier.startswith("/")
+                and identifier not in seen
+            ):
+                key = identifier
+            seen.add(key)
+            items.append(Item(key, kind, pointer_path(entry_pointer), entry_pointer))
+    return items
+
+
 # ------------------------------------------------------------------------------------- loading
 
 
@@ -123,12 +257,18 @@ def load_schema(path: Path = DEFAULT_SCHEMA_PATH) -> dict[str, Any]:
     return schema
 
 
-def load_review(path: Path) -> dict[str, Any]:
-    with path.open(encoding="utf-8") as handle:
-        data = json.load(handle)
+def load_review_with_raw(path: Path) -> tuple[dict[str, Any], bytes]:
+    """A review artifact and its raw bytes, read as JSON with the loader's bounds."""
+    data, raw_bytes, _ = safe_loader.parse_json_document_with_raw(path)
     if not isinstance(data, dict):
-        raise ValueError("review root must be a JSON object")
-    return data
+        raise safe_loader.SafeLoaderError("review root must be a JSON object")
+    return data, raw_bytes
+
+
+def load_review(path: Path) -> dict[str, Any]:
+    """A review artifact, read as JSON whatever its suffix, with the loader's bounds: at most
+    MAX_DOCUMENT_BYTES and MAX_DOCUMENT_DEPTH, and no key written twice."""
+    return load_review_with_raw(path)[0]
 
 
 def packet_digest(packet_path: Path) -> str:
@@ -136,14 +276,23 @@ def packet_digest(packet_path: Path) -> str:
     return DIGEST_PREFIX + hashlib.sha256(packet_path.read_bytes()).hexdigest()
 
 
-def gate_evidence_for(packet: dict[str, Any]) -> dict[str, Any]:
-    """What the gate says about a packet, in the shape the review records. Shared with the scaffold."""
-    findings = validate_pir.validate_packet(
+def packet_findings(packet: dict[str, Any]) -> validate_pir.Findings:
+    """The packet gate's findings, with the repository's own schema and lexicons."""
+    return validate_pir.validate_packet(
         packet,
         validate_pir.load_schema(),
         validate_pir.blame_patterns(),
         validate_pir.vague_action_patterns(),
     )
+
+
+def gate_evidence_for(packet: dict[str, Any]) -> dict[str, Any]:
+    """What the gate says about a packet, in the shape the review records. Shared with the scaffold."""
+    return evidence_from(packet_findings(packet))
+
+
+def evidence_from(findings: validate_pir.Findings) -> dict[str, Any]:
+    """The review's `gate_evidence` block for a set of packet findings."""
     return {
         "derived_by": "tools/render_pir_review_scaffold.py",
         "validator_status": "FAIL" if findings.errors else "PASS",
@@ -167,7 +316,7 @@ def validate_schema(review: dict[str, Any], schema: dict[str, Any], out: Finding
 
 def validate_sentinels(review: dict[str, Any], out: Findings) -> None:
     for path, text in validate_pir.iter_strings(review):
-        if JUDGEMENT_MARK.search(text):
+        if judgement_mark(text):
             out.rule(
                 "REVIEW-SENTINEL",
                 "a judgement field still carries the scaffold sentinel; this is not a review",
@@ -234,7 +383,7 @@ def validate_findings(review: dict[str, Any], sections: set[str], out: Findings)
 
     status = review.get("status")
     should_be = expected_status(findings)
-    if status in {"PASS", "FAIL", "PASS_WITH_WAIVERS"} and status != should_be:
+    if isinstance(status, str) and status in {"PASS", "FAIL", "PASS_WITH_WAIVERS"} and status != should_be:
         out.rule(
             "REVIEW-STATUS",
             f"status is {status} but the findings make it {should_be} (FAIL exactly when an unwaived blocker exists; "
@@ -271,6 +420,35 @@ def review_prose(review: dict[str, Any]):
         waiver = finding.get("waiver")
         if isinstance(waiver, dict) and isinstance(waiver.get("reason"), str):
             yield f"$.findings[{index}].waiver.reason", waiver["reason"]
+    for key, entry in check_entries(review).items():
+        if isinstance(entry.get("basis"), str):
+            yield f"$.checks.{key}.basis", entry["basis"]
+
+
+#: The fields of a finding that quote or point at the packet rather than judge it: the packet's own
+#: "TBD" belongs in the evidence that reports it.
+QUOTING_FIELDS = ("evidence", "target")
+
+
+def own_words(review: dict[str, Any]):
+    """The review's prose less the fields that quote the packet: (path, text)."""
+    for path, text in review_prose(review):
+        if not (path.startswith("$.findings[") and path.rsplit(".", 1)[-1] in QUOTING_FIELDS):
+            yield path, text
+
+
+def validate_placeholders(review: dict[str, Any], out: Findings) -> None:
+    """The reviewer's own words are finished: no "TBD", "???", "TODO" or HUMAN_CONFIRM in a summary, a
+    coverage judgement, a rationale, a fix, a question, a note or a waiver's reason. A sentinel left in
+    is REVIEW-SENTINEL's, so it is reported once."""
+    for path, text in own_words(review):
+        mark = validate_pir.placeholder_mark(text)
+        if mark and not judgement_mark(text):
+            out.rule(
+                "REVIEW-PLACEHOLDER-TEXT",
+                f"{mark!r} marks unfinished text; write the judgement, or record FAIL until it is formed",
+                path,
+            )
 
 
 def validate_blame(review: dict[str, Any], blame: list[tuple[str, re.Pattern[str]]], out: Findings) -> None:
@@ -349,7 +527,7 @@ def validate_coverage(review: dict[str, Any], sections: list[str], out: Findings
                 f"coverage names {section!r}, which is not a template section in the catalog",
                 f"$.coverage.{section}",
             )
-        elif isinstance(judgement, str) and not JUDGEMENT_MARK.search(judgement):
+        elif isinstance(judgement, str) and not judgement_mark(judgement):
             reason = stock_judgement(judgement)
             if reason:
                 out.rule(
@@ -359,22 +537,131 @@ def validate_coverage(review: dict[str, Any], sections: list[str], out: Findings
                 )
 
 
-#: First-person words that name whoever happens to be typing rather than someone accountable.
-SELF_REFERENCES = frozenset({"me", "myself", "i"})
+def check_entries(review: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The review's recorded judgements, those that are mappings under string keys; the schema reports
+    the rest."""
+    checks = review.get("checks")
+    if not isinstance(checks, dict):
+        return {}
+    return {key: entry for key, entry in checks.items() if isinstance(key, str) and isinstance(entry, dict)}
 
 
-def party_placeholder(value: Any) -> str | None:
-    """Why `value` names nobody accountable, or None. "pir-reviewer" (the persona) is a party."""
-    reason = validate_pir.owner_placeholder(value)
-    if reason:
-        return reason
-    core = validate_pir.core_text(value) if isinstance(value, str) else ""
-    return core if core in SELF_REFERENCES else None
+def target_prefixes(target: str) -> list[str]:
+    """`target` and, for a `$.` path, every path it lies inside: $.a.b[0].c -> [$.a.b[0].c, $.a.b[0], $.a.b,
+    $.a, $]. A finding on a path inside an item is about that item; an item's own id has no inside."""
+    if not target.startswith("$"):
+        return [target]
+    prefixes = [target]
+    position = max(target.rfind("."), target.rfind("["))
+    while position > 0:
+        target = target[:position]
+        prefixes.append(target)
+        position = max(target.rfind("."), target.rfind("["))
+    return prefixes
+
+
+def findings_by_place(findings: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Each finding under its target and under every path its target lies inside, built once so the
+    cross-check reads each check in constant time whatever the review's size."""
+    index: dict[str, list[dict[str, Any]]] = {}
+    for finding in findings:
+        target = finding.get("target")
+        if isinstance(target, str):
+            for place in target_prefixes(target):
+                index.setdefault(place, []).append(finding)
+    return index
+
+
+def places_of(key: str, items: dict[str, Item] | None) -> list[str]:
+    """Where a finding about the item checked at `key` may point: the key itself (an id, or a pointer),
+    and the item's `$.` path and pointer, read from the packet's items when they are known (the
+    revision is current) or derived from a pointer key when they are not."""
+    if items is not None and key in items:
+        return [key, items[key].path, items[key].pointer]
+    if key.startswith("/"):
+        return [key, pointer_path(key)]
+    return [key]
+
+
+def validate_check_entries(review: dict[str, Any], items: list[Item] | None, out: Findings) -> None:
+    """Each recorded judgement, read on its own and against the findings: its basis says something
+    (never a stock "Looks good" or a placeholder), a not_met item is the target of a finding (the
+    shortfall has a required fix), and a met item is not the target of a blocker (a met item cannot
+    block). A finding targets an item by its id, its pointer, its `$.` path or a path inside it; the
+    `$.` path of an id-keyed item is known only while the revision is current. A sentinel left in a
+    basis is REVIEW-SENTINEL's and a placeholder mark in one is REVIEW-PLACEHOLDER-TEXT's, so each is
+    reported once."""
+    by_place = findings_by_place(finding_list(review))
+    by_key = {item.key: item for item in items} if items is not None else None
+    for key, entry in check_entries(review).items():
+        basis = entry.get("basis")
+        if isinstance(basis, str) and not judgement_mark(basis) and not validate_pir.placeholder_mark(basis):
+            reason = stock_judgement(basis)
+            if reason:
+                out.rule(
+                    "REVIEW-CHECK-BASIS",
+                    f"the basis for {key} records no judgement ({reason!r}); say what in the packet or its "
+                    "sources shows the verdict",
+                    f"$.checks.{key}.basis",
+                )
+        verdict = entry.get("verdict")
+        about: list[dict[str, Any]] = []
+        for place in places_of(key, by_key):
+            about.extend(f for f in by_place.get(place, []) if f not in about)
+        if verdict == "not_met" and not about:
+            out.rule(
+                "REVIEW-CHECK-UNFOUND",
+                f"{key} is not_met but no finding targets it; record the finding with its required fix, or "
+                "judge the item met and say on what basis",
+                f"$.checks.{key}.verdict",
+            )
+        elif verdict == "met":
+            blockers = [f for f in about if f.get("severity") == "blocker"]
+            if blockers:
+                out.rule(
+                    "REVIEW-CHECK-CONTRADICTED",
+                    f"{key} is met but {blockers[0].get('id')} is a blocker on it; a met item cannot block: "
+                    "judge it not_met, or lower the finding",
+                    f"$.checks.{key}.verdict",
+                )
+
+
+def validate_check_set(review: dict[str, Any], items: list[Item], out: Findings) -> None:
+    """The recorded judgements are exactly the packet's items, each as its own kind: one judgement
+    per item, none dropped, none invented. Read only while the revision is current, because the item
+    set is derived from the packet on disk."""
+    checks = review.get("checks")
+    if not isinstance(checks, dict):
+        return  # REVIEW-SCHEMA reports a missing or malformed checks block
+    by_key = {item.key: item for item in items}
+    for item in items:
+        if item.key not in checks:
+            out.rule(
+                "REVIEW-CHECK-MISSING",
+                f"no judgement is recorded for the {item.kind} {item.key}; the scaffold renders one per item",
+                "$.checks",
+            )
+    for key, entry in checks.items():
+        found = by_key.get(key)
+        if found is None:
+            out.rule(
+                "REVIEW-CHECK-UNKNOWN",
+                f"{key} is not an item of the packet (an id, or the pointer of an item without one)",
+                f"$.checks.{key}",
+            )
+        elif isinstance(entry, dict) and isinstance(entry.get("kind"), str) and entry["kind"] != found.kind:
+            out.rule(
+                "REVIEW-CHECK-UNKNOWN",
+                f"{key} is checked as {entry['kind']!r} but it is {found.kind!r}",
+                f"$.checks.{key}.kind",
+            )
 
 
 def validate_parties(review: dict[str, Any], out: Findings) -> None:
-    """Who formed the judgements, and who accepted each waived risk, are named (accountability is named)."""
-    reason = party_placeholder(review.get("reviewer"))
+    """Who formed the judgements, and who accepted each waived risk, are named (accountability is named).
+    The test is an owner's: a placeholder, a bare role, a channel, a tool or "me" names nobody, while
+    the persona "pir-reviewer" and a named person do."""
+    reason = validate_pir.owner_placeholder(review.get("reviewer"))
     if reason:
         out.rule(
             "REVIEW-PARTY-PLACEHOLDER",
@@ -383,11 +670,21 @@ def validate_parties(review: dict[str, Any], out: Findings) -> None:
         )
     for index, finding in enumerate(finding_list(review)):
         waiver = finding.get("waiver")
-        reason = party_placeholder(waiver.get("by")) if isinstance(waiver, dict) else None
+        by = waiver.get("by") if isinstance(waiver, dict) else None
+        reason = validate_pir.owner_placeholder(by)
         if reason:
             out.rule(
                 "REVIEW-PARTY-PLACEHOLDER",
                 f"{finding.get('id')} is waived by nobody accountable ({reason!r}); name who accepted the residual risk",
+                f"$.findings[{index}].waiver.by",
+            )
+        elif isinstance(by, str) and any(
+            REVIEWER_PERSONA.search(view) for view in validate_pir.lexicon_views(by)
+        ):
+            out.rule(
+                "REVIEW-WAIVER-PARTY",
+                f"{finding.get('id')} is waived by the reviewer persona; the persona finds the risk but cannot "
+                "accept it: name the person or team who did",
                 f"$.findings[{index}].waiver.by",
             )
 
@@ -432,6 +729,12 @@ STAGE_NEEDS_STATUS = {
 PASSING = frozenset({"PASS", "PASS_WITH_WAIVERS"})
 
 
+def claims_a_pass(review: dict[str, Any]) -> bool:
+    """Whether the review's status is PASS or PASS_WITH_WAIVERS; a status of another type claims nothing."""
+    status = review.get("status")
+    return isinstance(status, str) and status in PASSING
+
+
 def unverified_pass(review: dict[str, Any], why: str, out: Findings) -> None:
     out.rule(
         "REVIEW-PASS-UNVERIFIED",
@@ -441,9 +744,11 @@ def unverified_pass(review: dict[str, Any], why: str, out: Findings) -> None:
     )
 
 
-def validate_subject(review: dict[str, Any], repo_root: Path, out: Findings) -> None:
+def validate_subject(review: dict[str, Any], repo_root: Path, out: Findings) -> list[Item] | None:
+    """The subject's cross-file checks. Returns the packet's items when the review is of the packet's
+    current bytes, so the recorded judgements can be held to them; None otherwise."""
     subject = validate_pir.mapping(review.get("subject"))
-    passing = review.get("status") in PASSING
+    passing = claims_a_pass(review)
     path = subject.get("path")
     if passing and isinstance(path, str) and path.startswith(EXTERNAL_PREFIX):
         unverified_pass(review, "the packet is external and cannot be read here", out)
@@ -451,16 +756,26 @@ def validate_subject(review: dict[str, Any], repo_root: Path, out: Findings) -> 
         "$.subject.path", subject.get("path"), repo_root, "REVIEW-SUBJECT-UNRESOLVED", out
     )
     for index, ledger in enumerate(review.get("clarification_ledgers") or []):
-        check_reference(
+        ledger_path = check_reference(
             f"$.clarification_ledgers[{index}]", ledger, repo_root, "REVIEW-LEDGER-UNRESOLVED", out
         )
+        if passing and ledger_path is not None:
+            validate_ledger_settled(ledger_path, f"$.clarification_ledgers[{index}]", out)
     if packet_path is None:
-        return
+        return None
     try:
-        packet = validate_pir.load_document(packet_path)
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+        packet, raw_packet_bytes, _ = safe_loader.load_document_with_raw(packet_path)
+    except OSError as exc:
         out.rule("REVIEW-SUBJECT-UNRESOLVED", f"packet could not be read: {exc}", "$.subject.path")
-        return
+        return None
+    except (ValueError, yaml.YAMLError) as exc:
+        out.rule(
+            "REVIEW-SUBJECT-UNRESOLVED",
+            f"packet could not be read: {safe_loader.format_safe_parse_error(exc)}",
+            "$.subject.path",
+        )
+        return None
+    gate = packet_findings(packet)
     if subject.get("id") != packet.get("id"):
         out.rule(
             "REVIEW-SUBJECT-ID",
@@ -483,11 +798,12 @@ def validate_subject(review: dict[str, Any], repo_root: Path, out: Findings) -> 
         )
 
     revision = subject.get("revision")
-    current = packet_digest(packet_path)
-    if revision is None:
+    current = DIGEST_PREFIX + verdict_v1.compute_subject_sha256(raw_packet_bytes)
+    if not isinstance(revision, str):
         if passing:
-            unverified_pass(review, "subject.revision is null (no digest was observed)", out)
-        return
+            reason = "is null (no digest was observed)" if revision is None else "is not a digest"
+            unverified_pass(review, f"subject.revision {reason}", out)
+        return None
     if revision != current:
         if passing:
             unverified_pass(
@@ -495,22 +811,80 @@ def validate_subject(review: dict[str, Any], repo_root: Path, out: Findings) -> 
                 f"the packet has changed since it was reviewed (reviewed {revision[:23]}..., now {current[:23]}...)",
                 out,
             )
-            return
+            return None
         out.rule(
             "REVIEW-SUBJECT-STALE",
             f"the packet has changed since this review (reviewed {revision[:23]}..., now {current[:23]}...); "
             f"the verdict is history, not a verdict on the current packet",
             "$.subject.revision",
         )
-        return
+        return None
+    # Only now is the review known to be of these bytes: a stale pass is already an error, and a
+    # stale FAIL is history, whose item set is the old packet's.
+    items = review_items(packet)
+    validate_check_set(review, items, out)
+    if passing:
+        validate_warnings_addressed(review, gate, out)
     declared = review.get("gate_evidence")
     if isinstance(declared, dict):
-        fresh = gate_evidence_for(packet)
+        fresh = evidence_from(gate)
         if declared != fresh:
             out.rule(
                 "REVIEW-GATE-EVIDENCE",
                 f"gate_evidence {declared} disagrees with a fresh run of the validator {fresh}; it is copied from the scaffold, never typed",
                 "$.gate_evidence",
+            )
+    return items
+
+
+def validate_ledger_settled(ledger_path: Path, label: str, out: Findings) -> None:
+    """A passing review that relies on a ledger with questions still open says so (a warning): the
+    owner has not yet answered everything the gate asked."""
+    try:
+        ledger = validate_pir.load_document(ledger_path)
+    except OSError as exc:
+        out.rule("REVIEW-LEDGER-UNRESOLVED", f"ledger could not be read: {exc}", label)
+        return
+    except (ValueError, yaml.YAMLError) as exc:
+        out.rule(
+            "REVIEW-LEDGER-UNRESOLVED",
+            f"ledger could not be read: {safe_loader.format_safe_parse_error(exc)}",
+            label,
+        )
+        return
+    status = ledger.get("status")
+    if status != "RESOLVED":
+        out.rule(
+            "REVIEW-LEDGER-OPEN",
+            f"the review passes, but this ledger's status is {status!r}: questions are still open; record "
+            "what the review relied on, or wait for the ledger to be RESOLVED",
+            label,
+        )
+
+
+def cites(review: dict[str, Any], rule_id: str) -> bool:
+    """Whether a finding names `rule_id` as its rule, or a finding or coverage entry mentions it."""
+    mention = re.compile(rf"(?<![A-Z0-9-]){re.escape(rule_id)}(?![A-Z0-9-])")
+    for finding in finding_list(review):
+        if finding.get("rule") == rule_id:
+            return True
+    for path, text in review_prose(review):
+        if (path.startswith("$.findings[") or path.startswith("$.coverage.")) and mention.search(text):
+            return True
+    return False
+
+
+def validate_warnings_addressed(review: dict[str, Any], gate: validate_pir.Findings, out: Findings) -> None:
+    """A passing review has looked at every warning the gate raised: each warned rule is a finding's
+    rule, or is named in a finding or a coverage entry with what the reviewer made of it. The gate's
+    warnings are the softer guidance the review is for; passing over one in silence is not a review."""
+    for rule_id in sorted({finding.rule for finding in gate.warnings}):
+        if not cites(review, rule_id):
+            out.rule(
+                "REVIEW-WARNING-UNADDRESSED",
+                f"the gate warns {rule_id} on this packet and the review passes without a word on it; record a "
+                "finding, or say in the section's coverage why it does not matter here",
+                "$.findings",
             )
 
 
@@ -518,7 +892,7 @@ def validate_gate_coupling(review: dict[str, Any], out: Findings) -> None:
     evidence = review.get("gate_evidence")
     if not isinstance(evidence, dict):
         return
-    if evidence.get("validator_status") == "FAIL" and review.get("status") in {"PASS", "PASS_WITH_WAIVERS"}:
+    if evidence.get("validator_status") == "FAIL" and claims_a_pass(review):
         out.rule(
             "REVIEW-GATE-FAIL-PASSED",
             f"status is {review.get('status')} but the validator FAILs this packet ({evidence.get('error_count')} error(s)); "
@@ -530,7 +904,8 @@ def validate_gate_coupling(review: dict[str, Any], out: Findings) -> None:
 def validate_filing(
     review: dict[str, Any], artifact_path: Path | None, repo_root: Path, out: Findings
 ) -> None:
-    """An artifact under reviews/<stem>/ reviews pirs/<stem>.yaml when that packet exists."""
+    """An artifact under reviews/<stem>/ reviews pirs/<stem>.yaml, whether or not that packet exists: a
+    review filed under a stem it does not review is misfiled either way."""
     if artifact_path is None:
         return
     try:
@@ -550,14 +925,74 @@ def validate_filing(
     stem = relative.parts[1]
     if not FILING_NAME.match(relative.name):
         out.rule("REVIEW-FILING", f"{relative} is not named <YYYYMMDDTHHMMSSZ>-<reviewer>.json", "$")
+    elif filed_at(artifact_path, repo_root) is None:
+        out.rule(
+            "REVIEW-FILING",
+            f"{relative} is named for {relative.name[:16]}, which is no real time; name it for when it was filed",
+            "$",
+        )
     subject = validate_pir.mapping(review.get("subject"))
     expected = f"pirs/{stem}.yaml"
-    if (repo_root / expected).is_file() and subject.get("path") != expected:
+    if subject.get("path") != expected:
         out.rule(
             "REVIEW-FILING",
             f"filed under reviews/{stem}/ but subject.path is {subject.get('path')!r}, not {expected}",
             "$.subject.path",
         )
+
+
+def filed_at(artifact_path: Path | None, repo_root: Path) -> datetime | None:
+    """When a review filed as reviews/<stem>/<YYYYMMDDTHHMMSSZ>-<reviewer>.json says it was filed, or
+    None for a review not filed so, or named for a time the calendar rejects (REVIEW-FILING reports
+    both)."""
+    if artifact_path is None:
+        return None
+    try:
+        relative = artifact_path.resolve().relative_to(repo_root.resolve())
+    except ValueError:
+        return None
+    if len(relative.parts) != 3 or relative.parts[0] != "reviews" or not FILING_NAME.match(relative.name):
+        return None
+    try:
+        return datetime.strptime(relative.name[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def validate_ledger_dates(
+    review: dict[str, Any], artifact_path: Path | None, repo_root: Path, out: Findings
+) -> None:
+    """A filed review cannot rely on an answer given after it was filed: the filing time in its name is
+    the upper bound a ledger's own dates lack (a warning, since the answer may only be misdated)."""
+    filed = filed_at(artifact_path, repo_root)
+    if filed is None:
+        return
+    for index, reference in enumerate(validate_pir.sequence(review.get("clarification_ledgers"))):
+        ledger_path = (
+            validate_pir.contained_path(reference, repo_root) if isinstance(reference, str) else None
+        )
+        if ledger_path is None or not ledger_path.is_file():
+            continue  # REVIEW-LEDGER-UNRESOLVED or REVIEW-PATH-OUTSIDE reports it
+        try:
+            ledger = validate_pir.load_document(ledger_path)
+        except (OSError, ValueError, yaml.YAMLError):
+            continue  # REVIEW-LEDGER-UNRESOLVED reports an unreadable ledger
+        late = [
+            f"{question.get('id')} ({question['answered_at']})"
+            for question in validate_pir.sequence(ledger.get("questions"))
+            if isinstance(question, dict)
+            and isinstance(question.get("answered_at"), str)
+            and (answered := validate_pir_ledger.parse_ledger_date(question["answered_at"])) is not None
+            and validate_pir_ledger.after(answered, filed)
+        ]
+        if late:
+            out.rule(
+                "REVIEW-LEDGER-AFTER-FILING",
+                f"{reference} records answers given after this review was filed "
+                f"({filed.strftime('%Y-%m-%dT%H:%M:%SZ')}): {', '.join(late)}; a review cannot rely on an answer "
+                "not yet given, so when were they, really?",
+                f"$.clarification_ledgers[{index}]",
+            )
 
 
 def validate_review(
@@ -573,39 +1008,204 @@ def validate_review(
     validate_findings(review, set(sections), out)
     validate_coverage(review, sections, out)
     validate_blame(review, validate_pir.blame_patterns(), out)
+    validate_placeholders(review, out)
     validate_parties(review, out)
     validate_gate_coupling(review, out)
-    validate_subject(review, repo_root, out)
+    items = validate_subject(review, repo_root, out)
+    validate_check_entries(review, items, out)
     validate_filing(review, artifact_path, repo_root, out)
+    validate_ledger_dates(review, artifact_path, repo_root, out)
     return out
 
 
 # --------------------------------------------------------------------------------------- CLI
 
 
-def validate_path(path: Path, schema: dict[str, Any], repo_root: Path) -> int:
+def _non_blank_str(value: Any) -> str | None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    return None
+
+
+def _review_subject_id(review: dict[str, Any] | None) -> str | None:
+    if not isinstance(review, dict):
+        return None
+    subject = review.get("subject")
+    if not isinstance(subject, dict):
+        return None
+    return _non_blank_str(subject.get("id"))
+
+
+def _review_finding_to_verdict_v1(finding: Finding) -> dict[str, Any]:
+    return {
+        "rule_id": finding.rule,
+        "severity": "BLOCKER" if finding.severity == ERROR else "WARNING",
+        "section": "review",
+        "path": finding.path,
+        "source_line": None,
+        "message": finding.message,
+        "remediation": None,
+    }
+
+
+def _review_extensions(review: dict[str, Any] | None, *, status: str, blocker_count: int) -> dict[str, Any]:
+    if not isinstance(review, dict):
+        return {
+            "review_status": "FAIL",
+            "review_stage": None,
+            "reviewer": None,
+            "reviewer_normalized": None,
+            "reviewer_is_persona": False,
+            "subject_path": None,
+            "subject_revision": None,
+        }
+    reviewer_raw = review.get("reviewer")
+    reviewer = _non_blank_str(reviewer_raw)
+    reviewer_normalized = (
+        (" ".join(lexicon_matcher.fold(reviewer_raw).casefold().split()) or None)
+        if isinstance(reviewer_raw, str)
+        else None
+    )
+    reviewer_is_persona = isinstance(reviewer_raw, str) and any(
+        REVIEWER_PERSONA.search(view) for view in lexicon_matcher.lexicon_views(reviewer_raw)
+    )
+    raw_subject = review.get("subject")
+    subject: dict[str, Any] = raw_subject if isinstance(raw_subject, dict) else {}
+    subject_path = subject.get("path") if isinstance(subject.get("path"), str) else None
+    subject_revision = _non_blank_str(subject.get("revision"))
+    raw_status = review.get("status")
+    review_status = (
+        raw_status
+        if isinstance(raw_status, str) and raw_status in {"PASS", "PASS_WITH_WAIVERS", "FAIL"}
+        else "FAIL"
+    )
+    if blocker_count > 0 or status != "PASS":
+        review_status = "FAIL"
+        subject_revision = None
+    return {
+        "review_status": review_status,
+        "review_stage": _non_blank_str(review.get("review_stage")),
+        "reviewer": reviewer,
+        "reviewer_normalized": reviewer_normalized,
+        "reviewer_is_persona": reviewer_is_persona,
+        "subject_path": subject_path,
+        "subject_revision": subject_revision,
+    }
+
+
+def validate_path(
+    path: Path,
+    schema: dict[str, Any],
+    repo_root: Path,
+    *,
+    output_format: str = "summary",
+    catalog_sha256: str | None = None,
+    correlation_id: str | None = None,
+    trigger_source: str | None = None,
+) -> int:
+    started = time.monotonic()
+
+    def _ctx() -> dict[str, Any]:
+        return verdict_v1.build_run_context(
+            tool_version=TOOL_VERSION,
+            correlation_id=correlation_id,
+            trigger_source=trigger_source,
+            catalog_sha256=catalog_sha256,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )
+
     print(f"VALIDATING {path}", file=sys.stderr)
     try:
-        review = load_review(path)
+        review, raw_bytes = load_review_with_raw(path)
     except OSError as exc:
         # Missing, unreadable or a directory: nothing was validated, so this is exit 2, not a gap.
         print(f"ERROR {path} cannot be opened, so nothing was validated: {exc}", file=sys.stderr)
+        if output_format == "json":
+            err_env = verdict_v1.build_error_envelope(
+                assessor="pir-review",
+                classification="STANDARD",
+                error_code="IO_ERROR",
+                error_message=f"review cannot be opened: {exc}",
+                run_context=_ctx(),
+                subject_id=None,
+                subject_path=path,
+                subject_sha256=None,
+            )
+            sys.stdout.write(verdict_v1.dumps_verdict(err_env, indent=None))
         return 2
     except (ValueError, json.JSONDecodeError) as exc:
-        print(f"FAIL {path}\n  - REVIEW-SCHEMA: review could not be read: {exc}", file=sys.stderr)
+        safe_msg = safe_loader.format_safe_parse_error(exc)
+        if output_format == "summary":
+            print(f"FAIL {path}\n  - REVIEW-SCHEMA: review could not be read: {safe_msg}")
+        else:
+            parse_findings = Findings()
+            parse_findings.rule("REVIEW-SCHEMA", f"review could not be read: {safe_msg}", "$")
+            env = verdict_v1.build_verdict_envelope(
+                assessor="pir-review",
+                subject_id=None,
+                subject_path=path,
+                subject_sha256=None,
+                status="FAIL",
+                classification="STANDARD",
+                rules_declared=len(RULES),
+                rules_evaluated=0,
+                findings=[_review_finding_to_verdict_v1(f) for f in parse_findings.items],
+                run_context=_ctx(),
+                extensions=_review_extensions(None, status="FAIL", blocker_count=1),
+            )
+            sys.stdout.write(verdict_v1.dumps_verdict(env, indent=None))
         return 1
-    findings = validate_review(review, schema, repo_root, path)
+
+    subject_sha256 = verdict_v1.compute_subject_sha256(raw_bytes)
+    try:
+        findings = validate_review(review, schema, repo_root, path)
+    except Exception as exc:  # the CLI's boundary: one artifact's fault must not hide the others
+        fault = validate_pir.validator_fault(path, exc)
+        if output_format == "json":
+            err_env = verdict_v1.build_error_envelope(
+                assessor="pir-review",
+                classification="STANDARD",
+                error_code="INTERNAL_ERROR",
+                error_message=fault,
+                run_context=_ctx(),
+                subject_id=_review_subject_id(review),
+                subject_path=path,
+                subject_sha256=subject_sha256,
+            )
+            sys.stdout.write(verdict_v1.dumps_verdict(err_env, indent=None))
+        return 2
+
     verdict = "FAIL" if findings.errors else "PASS"
-    suffix = (
-        f" ({len(findings.external)} external reference(s) not resolved here)" if findings.external else ""
-    )
-    print(f"{verdict} {path}{suffix}", file=sys.stderr)
-    for finding in findings.errors:
-        print(f"  - {finding.render()}", file=sys.stderr)
-    for finding in findings.warnings:
-        print(f"  - warning {finding.render()}", file=sys.stderr)
-    for reference in findings.external:
-        print(f"  external: {reference}", file=sys.stderr)
+    if output_format == "summary":
+        suffix = (
+            f" ({len(findings.external)} external reference(s) not resolved here)"
+            if findings.external
+            else ""
+        )
+        print(f"{verdict} {path}{suffix}")
+        for finding in findings.errors:
+            print(f"  - {finding.render()}")
+        for finding in findings.warnings:
+            print(f"  - warning {finding.render()}")
+        for reference in findings.external:
+            print(f"  external: {reference}")
+    else:
+        env = verdict_v1.build_verdict_envelope(
+            assessor="pir-review",
+            subject_id=_review_subject_id(review),
+            subject_path=path,
+            subject_sha256=subject_sha256,
+            status=verdict,
+            classification="STANDARD",
+            rules_declared=len(RULES),
+            rules_evaluated=len(RULES),
+            findings=[_review_finding_to_verdict_v1(f) for f in findings.items],
+            run_context=_ctx(),
+            extensions=_review_extensions(review, status=verdict, blocker_count=len(findings.errors)),
+        )
+        sys.stdout.write(verdict_v1.dumps_verdict(env, indent=None))
     return 1 if findings.errors else 0
 
 
@@ -621,20 +1221,77 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Directory cited paths are relative to. Defaults to the current directory: run from the "
         "root of the repository that holds pirs/ and reviews/.",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--format",
+        choices=["summary", "json"],
+        default="summary",
+        help="Stdout format: human summary (default) or compact verdict-v1 JSONL.",
+    )
+    parser.add_argument("--correlation-id", default=None, help="Optional correlation identifier.")
+    parser.add_argument(
+        "--trigger-source",
+        default=None,
+        help="Execution trigger source (interactive, automated, scheduled, or ci).",
+    )
+    args = parser.parse_args(argv)
+    try:
+        verdict_v1.build_run_context(tool_version=TOOL_VERSION, trigger_source=args.trigger_source)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
 
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    schema_path = Path(args.schema)
     try:
-        schema = load_schema(Path(args.schema))
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        schema = load_schema(schema_path)
+        catalog_sha256 = verdict_v1.compute_catalog_sha256(
+            [
+                validate_pir.BLAME_LEXICON_PATH,
+                validate_pir.VAGUE_ACTION_LEXICON_PATH,
+                pir_interview.SECTIONS_PATH,
+                validate_pir.DEFAULT_SCHEMA_PATH,
+                schema_path,
+            ],
+            REPO_ROOT,
+        )
+    except (OSError, ValueError, json.JSONDecodeError, yaml.YAMLError, KeyError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        if args.format == "json":
+            ctx = verdict_v1.build_run_context(
+                tool_version=TOOL_VERSION,
+                correlation_id=args.correlation_id,
+                trigger_source=args.trigger_source,
+                catalog_sha256=None,
+            )
+            err_env = verdict_v1.build_error_envelope(
+                assessor="pir-review",
+                classification="STANDARD",
+                error_code="SCHEMA_OR_CATALOG_ERROR",
+                error_message=str(exc),
+                run_context=ctx,
+                subject_id=None,
+                subject_path=None,
+                subject_sha256=None,
+            )
+            sys.stdout.write(verdict_v1.dumps_verdict(err_env, indent=None))
         return 2
     repo_root = Path(args.repo_root)
     exit_code = 0
     for raw in args.paths:
-        exit_code = max(exit_code, validate_path(Path(raw), schema, repo_root))
+        exit_code = max(
+            exit_code,
+            validate_path(
+                Path(raw),
+                schema,
+                repo_root,
+                output_format=args.format,
+                catalog_sha256=catalog_sha256,
+                correlation_id=args.correlation_id,
+                trigger_source=args.trigger_source,
+            ),
+        )
     return exit_code
 
 

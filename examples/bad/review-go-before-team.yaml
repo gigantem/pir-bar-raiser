@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "The GO review dated before the team review: the stages run in order, so one date is wrong."
+base: examples/good/order-capture-pool-exhaustion.yaml
+expect_warnings: [PIR-REVIEW-STAGE-ORDER]
+expect_exactly: true
+mutations:
+  - {op: replace, path: /review/stages/1/date, value: "2026-09-07"}

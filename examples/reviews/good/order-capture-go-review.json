@@ -58,5 +58,137 @@
     "action_items": "Seven owned, agreed and dated items, each saying how it prevents recurrence. AI-6 spans 14 teams under one date and a shared owner (FIND-001).",
     "review": "The team and GO outcomes are recorded with what each changed. Q-001 is open and due before publication (FIND-002).",
     "cross_cutting": "The causes are policy, alerting and template gaps, and the body names roles and teams rather than people. Every figure traces to a named source."
+  },
+  "checks": {
+    "/summary": {
+      "kind": "summary",
+      "verdict": "met",
+      "basis": "Names Order Capture API, the 11% 5xx rate, the 09:12 to 10:26 AEST window on 3 September 2026, the deploy, the detection and the rollback in sequence, and the counted impact (about 4,200 submissions, 3,100 customers, 612 late orders); every figure is in the metrics or customer impact sections."
+    },
+    "/customer_impact": {
+      "kind": "customer_impact",
+      "verdict": "met",
+      "basis": "4,180 failed submissions from 3,090 customer IDs, counted by the log query PIR-0412-failed and de-duplicated by customer ID; 74 plus 21 minutes; the business effect, the SLO budget consumed, two partners contacted, the unaffected paths and the reconciliation at 11:05 are all stated. The 1,900 non-re-attempted orders are an estimate until Q-001 is answered (FIND-002)."
+    },
+    "/response_analysis/missed/0": {
+      "kind": "missed_area",
+      "verdict": "met",
+      "basis": "The detection gap names the alert's 5% for 10 minutes threshold and the 15 and 6 minutes it cost, and the effect counts the 9 minutes with no signal inside the 74-minute window."
+    },
+    "/response_analysis/missed/1": {
+      "kind": "missed_area",
+      "verdict": "met",
+      "basis": "The diagnosis gap names the missing saturation panel and the ad-hoc query that found it, and the effect is about 25 of the 44 minutes of time to know."
+    },
+    "/response_analysis/missed/2": {
+      "kind": "missed_area",
+      "verdict": "met",
+      "basis": "The remediation gap names the manual decision and the manual pipeline trigger, and the effect is about 12 of the 21 minutes of time to remediate."
+    },
+    "/response_analysis/missed/3": {
+      "kind": "missed_area",
+      "verdict": "met",
+      "basis": "The prevention gap names the 'config only, low risk' classification of CHG-88213, and the effect is that the concurrency and pool interaction was never exercised before production."
+    },
+    "RC-A": {
+      "kind": "five_whys_chain",
+      "verdict": "met",
+      "basis": "Five whys, each with an artifact (FIG-2 panel A, the CHG-88213 diff and deploy log, the configuration reference, the change record, change policy section 4.2), ending at the policy that exempts configuration-only changes from load testing; it holds whoever makes the next change."
+    },
+    "RC-B": {
+      "kind": "five_whys_chain",
+      "verdict": "met",
+      "basis": "Four whys with the alert definition, its May 2026 change history, the alerting review notes and the SLO register as evidence, ending at symptom-based alerting with no burn-rate alert on the customer SLO; nobody is named."
+    },
+    "RC-C": {
+      "kind": "five_whys_chain",
+      "verdict": "met",
+      "basis": "Four whys with the decision log, the dashboard panel list, the template v3 definition and the adoption record as evidence, ending at a template never reviewed against the four-signals guidance it was adopted under."
+    },
+    "LL-1": {
+      "kind": "lesson",
+      "verdict": "met",
+      "basis": "First person plural, states the belief (configuration is low risk because it is not code) and why it was wrong; RC-A's chain reaches the change policy the lesson is about."
+    },
+    "LL-2": {
+      "kind": "lesson",
+      "verdict": "met",
+      "basis": "Says we found out from customer care and why: alerts on infrastructure symptoms, de-tuned until they lag impact; RC-B supports every clause."
+    },
+    "LL-3": {
+      "kind": "lesson",
+      "verdict": "met",
+      "basis": "Says the metric should have been on the first screen and that the template was never checked against our own guidance; RC-C supports it."
+    },
+    "CA-1": {
+      "kind": "corrective_action",
+      "verdict": "met",
+      "basis": "Reclassifying capacity-affecting configuration as performance-impacting, with a load test and a canary, prevents this failure and answers LL-1."
+    },
+    "CA-2": {
+      "kind": "corrective_action",
+      "verdict": "met",
+      "basis": "A burn-rate alert on the order-submit SLO that pages within about 2 minutes instead of 15 halves time to detect and answers LL-2."
+    },
+    "CA-3": {
+      "kind": "corrective_action",
+      "verdict": "met",
+      "basis": "Saturation panels on the standard template, rolled out to every service built from it, would have shown the pool on the first screen: time to know, for LL-3."
+    },
+    "CA-4": {
+      "kind": "corrective_action",
+      "verdict": "met",
+      "basis": "Automatic rollback on a fast-burn alert within 30 minutes of a deploy removes the manual decision loop: time to remediate, scoped to deployment-caused incidents."
+    },
+    "AI-1": {
+      "kind": "action_item",
+      "verdict": "met",
+      "basis": "Amend the change-risk classification naming the four parameter kinds; Change Management practice lead, agreed, due 2026-10-10; the effect routes such changes to load test and canary."
+    },
+    "AI-2": {
+      "kind": "action_item",
+      "verdict": "met",
+      "basis": "A load-test stage with the Wednesday-morning traffic profile in the Order Capture pipeline; team lead, agreed, due 2026-10-24; exercises concurrency and pool together."
+    },
+    "AI-3": {
+      "kind": "action_item",
+      "verdict": "met",
+      "basis": "The burn-rate alert with its windows named, paging the on-call; SRE champion, agreed, due 2026-10-03, in progress; halves time to detect."
+    },
+    "AI-4": {
+      "kind": "action_item",
+      "verdict": "met",
+      "basis": "Retire the de-tuned symptom alert once AI-3 has run two weeks without false pages; SRE champion, agreed, due 2026-10-17; one maintained alert instead of two."
+    },
+    "AI-5": {
+      "kind": "action_item",
+      "verdict": "met",
+      "basis": "The three saturation panels named for the standard template; Observability COE, agreed, due 2026-10-17; time to know for every service built from it."
+    },
+    "AI-6": {
+      "kind": "action_item",
+      "verdict": "not_met",
+      "basis": "Regenerate 14 dashboards and confirm each shows its pools, with one due date and a shared owner across the 14 teams, so the item cannot be verified team by team and a slip is invisible (FIND-001, a warning: the GO review weighs it)."
+    },
+    "AI-7": {
+      "kind": "action_item",
+      "verdict": "met",
+      "basis": "Deploy-guard auto-rollback on the AI-3 alert within 30 minutes of a deploy; team lead, agreed, due 2026-11-14; removes the human decision loop."
+    },
+    "/review/stages/0": {
+      "kind": "review_stage",
+      "verdict": "met",
+      "basis": "Held by the Order Capture engineering team on 2026-09-08; the outcome names what changed (the de-duplicated count, RC-C's fourth why)."
+    },
+    "/review/stages/1": {
+      "kind": "review_stage",
+      "verdict": "met",
+      "basis": "Held by GO, Digital Channels on 2026-09-12; accepted, and the outcome names AI-6 as what it added."
+    },
+    "Q-001": {
+      "kind": "open_question",
+      "verdict": "met",
+      "basis": "A real question about the 1,900 orders, owned by the product owner with a due date of 2026-09-19, open at the GO stage, which is before publication; FIND-002 asks for the answer before the PIR is published."
+    }
   }
 }

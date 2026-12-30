@@ -6,18 +6,24 @@
 # "Determine whether X and record the answer in Y by <date>" does.
 #
 # tools/validate_pir.py reports PIR-AI-VAGUE when one of a term's `forms` opens the action item's
-# statement, or opens any clause of its first sentence. The opening may carry a subject and a
-# modal first ("We will investigate", "Platform team to review", "By 2026-10-10, assess"), and a
+# statement, or opens any clause of its first sentence, and PIR-AI-VAGUE-LATER-SENTENCE (a warning)
+# when one opens a later sentence ("Agreed at the GO review. Investigate ..."). The opening may carry
+# a subject and a modal first ("We will investigate", "Platform team to review", "By 2026-10-10,
+# assess"), a leading parenthetical is read past ("(Owner to confirm scope) Investigate ..."), and a
 # nominalisation counts ("Investigation of", "Analysis of"). A form elsewhere in a clause does not
 # ("Add a saturation panel so responders can review pool state" is concrete). Matching is
-# case-insensitive, on whole words, after hyphens and dashes are read as spaces.
+# case-insensitive, on whole words, after the text is folded as every list is (invisible characters,
+# combining marks and lookalike letters dropped or read as Latin) and hyphens, dashes and slashes are
+# read as spaces.
 #
 # `satisfied_by` (optional) is a regular expression for the concrete output the term's own
-# remediation asks for. When the statement carries it, the finding is a warning rather than an
-# error: a person confirms the output is real ("Monitor pool saturation with a new alert at 80%"
-# names the alert and the threshold). Without it, the finding blocks. Keep each one as narrow as
-# its remediation: a single keyword would let "Investigate the alert" through.
-version: 0.2
+# remediation asks for, read within the sentence the verb opens. When that sentence carries it, the
+# finding is a warning rather than an error (and a later sentence's is no finding): a person confirms
+# the output is real ("Monitor pool saturation with a new alert at 80%" names the alert and the
+# threshold). Without it, the finding blocks; keywords stuffed into another sentence ("Investigate
+# the alert. Record in the wiki. Decision.") do not count. Keep each one as narrow as its
+# remediation: a single keyword would let "Investigate the alert" through.
+version: 0.3
 terms:
   - term: investigate
     forms: [investigate, investigates, investigating, investigation, investigations, re-investigate]

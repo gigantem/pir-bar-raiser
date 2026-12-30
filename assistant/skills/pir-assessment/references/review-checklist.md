@@ -8,6 +8,16 @@ you checked and what you found, citing finding ids. The validator requires every
 Give each finding an item raises the `category` that item names (the review contract's `category` values), and the
 `section` its coverage entry names.
 
+The scaffold also renders one `checks` entry per packet item: the summary, the customer impact, each missed area,
+Five Whys chain, lesson, corrective action, action item, review stage and open question, each with its `kind`. For
+each, read the entry of that kind in `catalogs/pir-review-checks.yaml` (beside `tools/` and `schemas/`):
+it says what "met" means and shows items that meet it and items that do not (an investigation dressed as a task, an
+owner named in other words than "TBD", evidence that cites nothing, a figure that is an error class, a cause that is
+about a person by rewording). Record `met` or `not_met` and the basis you formed it on, in your own words. A
+`not_met` item needs a finding with its required fix, and a `met` item cannot carry a blocker; the validator holds
+both, and holds the set to the packet's items. These are the wording judgements the gate deliberately does not make
+with word lists; here is where they are recorded, one per item, so the signer can read them.
+
 1. **Blameless, first and throughout.** Does any sentence make the incident about a person, a team or a vendor
    rather than a process, design or tooling gap? The lexicon catches the obvious words; you catch the tone.
    (coverage: `cross_cutting`; category: `blameless`)

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "The output its remediation asks for, named in sentences other than the vague verb's own, does not lift the block."
+base: examples/good/order-capture-pool-exhaustion.yaml
+expect: [PIR-AI-VAGUE]
+expect_exactly: true
+mutations:
+  - {op: replace, path: /action_items/0/statement, value: "Investigate the alert thresholds. Record in the wiki. Decision."}

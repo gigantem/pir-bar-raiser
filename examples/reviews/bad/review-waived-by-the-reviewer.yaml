@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "A blocker the reviewer persona waives itself: the persona found the risk, and cannot be the one who accepts it."
+kind: review
+base: examples/reviews/good/order-capture-go-review.json
+expect: [REVIEW-WAIVER-PARTY]
+mutations:
+  - {op: replace, path: /findings/0/severity, value: blocker}
+  - {op: add, path: /findings/0/waiver, value: {by: "pir-reviewer", reason: "Accepted as residual risk by the reviewer persona."}}
+  - {op: replace, path: /status, value: PASS_WITH_WAIVERS}
+  - {op: replace, path: /blocker_count, value: 1}
+  - {op: replace, path: /non_blocker_count, value: 1}
+  - {op: replace, path: /waiver_count, value: 1}

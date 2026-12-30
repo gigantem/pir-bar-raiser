@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "A review whose summary and a waiver's reason are still placeholders: the reviewer's own words are unfinished."
+kind: review
+base: examples/reviews/good/order-capture-go-review.json
+expect: [REVIEW-PLACEHOLDER-TEXT]
+mutations:
+  - {op: replace, path: /summary, value: "To be written later - TBD."}
+  - {op: add, path: /findings/0/waiver, value: {by: "GO, Digital Channels", reason: "TBD - reason to follow"}}
+  - {op: replace, path: /status, value: PASS_WITH_WAIVERS}
+  - {op: replace, path: /waiver_count, value: 1}

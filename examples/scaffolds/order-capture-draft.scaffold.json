@@ -10,7 +10,8 @@
       "non_blocker_count",
       "waiver_count",
       "findings",
-      "coverage"
+      "coverage",
+      "checks"
     ],
     "mechanically_derived_fields": [
       "subject.kind",
@@ -77,5 +78,42 @@
     "action_items": "ASSESSOR_JUDGEMENT_REQUIRED",
     "review": "ASSESSOR_JUDGEMENT_REQUIRED",
     "cross_cutting": "ASSESSOR_JUDGEMENT_REQUIRED"
+  },
+  "checks": {
+    "/summary": {
+      "kind": "summary",
+      "verdict": "ASSESSOR_JUDGEMENT_REQUIRED",
+      "basis": "ASSESSOR_JUDGEMENT_REQUIRED"
+    },
+    "/customer_impact": {
+      "kind": "customer_impact",
+      "verdict": "ASSESSOR_JUDGEMENT_REQUIRED",
+      "basis": "ASSESSOR_JUDGEMENT_REQUIRED"
+    },
+    "/response_analysis/missed/0": {
+      "kind": "missed_area",
+      "verdict": "ASSESSOR_JUDGEMENT_REQUIRED",
+      "basis": "ASSESSOR_JUDGEMENT_REQUIRED"
+    },
+    "RC-A": {
+      "kind": "five_whys_chain",
+      "verdict": "ASSESSOR_JUDGEMENT_REQUIRED",
+      "basis": "ASSESSOR_JUDGEMENT_REQUIRED"
+    },
+    "LL-1": {
+      "kind": "lesson",
+      "verdict": "ASSESSOR_JUDGEMENT_REQUIRED",
+      "basis": "ASSESSOR_JUDGEMENT_REQUIRED"
+    },
+    "CA-1": {
+      "kind": "corrective_action",
+      "verdict": "ASSESSOR_JUDGEMENT_REQUIRED",
+      "basis": "ASSESSOR_JUDGEMENT_REQUIRED"
+    },
+    "AI-1": {
+      "kind": "action_item",
+      "verdict": "ASSESSOR_JUDGEMENT_REQUIRED",
+      "basis": "ASSESSOR_JUDGEMENT_REQUIRED"
+    }
   }
 }

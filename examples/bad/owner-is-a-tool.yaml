@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "The PIR and an action item are owned by AI tools: a tool cannot agree to own anything."
+base: examples/good/order-capture-pool-exhaustion.yaml
+expect: [PIR-OWNER-PLACEHOLDER]
+mutations:
+  - {op: replace, path: /document_control/pir_owner, value: ChatGPT}
+  - {op: replace, path: /action_items/0/owner, value: Claude}

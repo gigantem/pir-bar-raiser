@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "A team review dated the day before the incident: there was no PIR to review."
+base: examples/good/order-capture-pool-exhaustion.yaml
+expect: [PIR-REVIEW-BEFORE-MITIGATION]
+expect_exactly: true
+mutations:
+  - {op: replace, path: /review/stages/0/date, value: "2026-09-02"}

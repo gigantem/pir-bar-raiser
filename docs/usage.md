@@ -89,8 +89,15 @@ The `pir-reviewer` agent starts from a scaffold with every judgement left blank,
 judgements itself: are the root causes at the level of process and design, not people; are the
 lessons honest; would each corrective action actually prevent recurrence or shorten detection,
 diagnosis or repair; is everything blameless. It records a coverage judgement for every template
-section, so even a review with no findings says what was checked, and files the result under
-`reviews/<stem>/`.
+section, so even a review with no findings says what was checked, and one judgement per packet item
+(each Five Whys chain, lesson, corrective action, action item, missed area, review stage and open
+question, the summary and the customer impact): `met` or `not_met`, with the basis it formed the
+verdict on. Those are the judgements the gate leaves to a reader: whether an action item names a
+task or an activity, whether an owner is someone who agreed, whether evidence cites a source,
+whether a figure counts anything, whether an answer answers. The validator checks that every item
+was judged, that a `not_met` item has a finding with its required fix, and that a `met` item
+carries no blocker, all of it against the packet's current bytes; it cannot tell a true `met` from
+a false one, which is why the GO forum reads the review rather than its status. The agent files the result under `reviews/<stem>/`.
 
 A packet the gate rejects cannot pass review. A passing review records the exact packet it reviewed;
 if the packet changes afterwards, that pass no longer counts and the packet is reviewed again.
@@ -149,10 +156,15 @@ any other assistant, or none.
 
 - **Exit codes.** The three validators exit `0` when the file passes, `1` when it has errors (the
   findings are the result, not a failure of the tool), and `2` when they could not run at all: a
-  wrong argument, or a file that cannot be opened, such as a mistyped path ("cannot be opened, so
-  nothing was validated"). Stop and fix that before reading anything into it. A file that opens but
-  is not valid YAML or JSON is a finding, exit `1`. The generators and renderers exit `0` when they
-  wrote their output and `1` when they could not.
+  wrong argument, a file that cannot be opened, such as a mistyped path ("cannot be opened, so
+  nothing was validated"), or a fault in the validator itself ("a fault in the validator, not a gap
+  in the artifact"). Stop and fix that before reading anything into it; a fault in the validator is
+  worth [an issue](troubleshooting.md#what-the-tools-tell-you). A file that opens but is not valid
+  YAML or JSON, or writes a key twice, is a finding, exit `1`. The generators and renderers exit `0`
+  when they wrote their output and `1` when they could not.
+- **Where the output goes.** Each verdict (`PASS` or `FAIL` and the file) and its findings are
+  printed on standard output; the progress lines (`VALIDATING …`) and the reason a run stopped go to
+  standard error. A script should read the exit code, or the `--gap-report` file.
 - **Errors and warnings.** An error blocks: the PIR is not complete until it is gone. A warning is
   the softer guidance (averages instead of percentiles, a shallow Five Whys, a late due date) and asks
   a person to look.

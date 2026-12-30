@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "A root cause left as a HUMAN_CONFIRM placeholder."
+base: examples/good/order-capture-pool-exhaustion.yaml
+expect: [PIR-PLACEHOLDER-TEXT]
+mutations:
+  - {op: replace, path: /five_whys/0/root_cause, value: "HUMAN_CONFIRM_ROOT_CAUSE: ask the owner what allowed the change through."}

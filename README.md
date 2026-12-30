@@ -113,6 +113,7 @@ catalog is missing below, or if the list names a file that does not exist.
 - `schemas/pir-clarification-ledger.schema.json`: the record of one interview round: every answer,
   its evidence, who gave it and where it went in the packet.
 - `schemas/pir-review.schema.json`: one reviewer's findings on one packet at one review stage.
+- `schemas/verdict-v1.schema.json`: canonical Draft 2020-12 JSON Schema for validator `verdict-v1` output envelopes.
 
 **Catalogs** (`catalogs/`)
 
@@ -123,17 +124,22 @@ catalog is missing below, or if the list names a file that does not exist.
   every finding.
 - `catalogs/pir-principles.yaml`: the principles, timing, presenting and reviewing guidance; rendered
   as the template's Appendix B.
+- `catalogs/pir-review-checks.yaml`: for each kind of packet item the review judges, what "met" means,
+  with worked examples that meet it and examples that do not; the reviewer records one judgement per
+  item against it.
 - `catalogs/blame-lexicon.yaml`: terms that make a PIR about people; a blocker anywhere.
 - `catalogs/vague-action-lexicon.yaml`: verbs that leave an action item with no done state, and the
   concrete output each one's remediation asks for.
 
 **The gate**
 
-- `tools/validate_pir.py`: the packet validator, with stable `PIR-` rule ids; writes the gap report.
+- `tools/validate_pir.py`: the packet validator, with stable `PIR-` rule ids; writes `verdict-v1`
+  JSONL (`--format json`, `--correlation-id`, `--trigger-source`) and atomic `--gap-report` arrays.
 - `tools/validate_pir_ledger.py`: the ledger validator (`LEDGER-` rules), held against its interview
   and its packet.
 - `tools/validate_pir_review.py`: the review validator (`REVIEW-` rules); recomputes counts and gate
-  evidence, and refuses a PASS the gate contradicts.
+  evidence, refuses a PASS the gate contradicts, and emits `verdict-v1` JSONL (`--format json`,
+  `--correlation-id`, `--trigger-source`).
 - `tools/check_artifact_conventions.py`: every file under `interviews/`, `clarifications/` and
   `reviews/` is named by its convention and valid against its own contract.
 - `tools/validate_catalogs.py`: the catalogs agree with the schema and the validator.
@@ -153,6 +159,9 @@ catalog is missing below, or if the list names a file that does not exist.
 **Libraries, packaging and the runner**
 
 - `tools/pir_interview.py`: load, validate and walk interviews.
+- `tools/safe_loader.py`: bounded YAML/JSON loading, snippet-free parse error formatting, and repo-root path containment.
+- `tools/lexicon_matcher.py`: stdlib-only Unicode-folded blame and vague-action matching over parsed catalog mappings.
+- `tools/verdict_v1.py`: stdlib-only canonical `verdict-v1` envelope builder, RFC 3339 timestamp parser, digest helpers, and output-path validation.
 - `tools/json_pointer.py`: strict JSON Pointer resolution, used to prove each `applied_to` pointer
   names something in the packet.
 - `tools/docx_outline.py`: a `.docx` as `[style] text` lines in document order, for comparison.

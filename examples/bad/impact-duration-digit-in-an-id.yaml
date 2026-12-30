@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "A duration whose only digits are inside an id: it points at a figure and states no length."
+base: examples/good/order-capture-pool-exhaustion.yaml
+expect: [PIR-IMPACT-DURATION]
+expect_exactly: true
+mutations:
+  - {op: replace, path: /customer_impact/duration, value: "See FIG-1 for the window."}

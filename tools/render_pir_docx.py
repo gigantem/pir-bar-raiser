@@ -26,10 +26,14 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import errno
 import io
+import re
+import struct
 import sys
 import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,6 +50,7 @@ from docx.shared import Cm, Pt, RGBColor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docx_outline
 import pir_interview
+import safe_loader
 import validate_pir
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -61,6 +66,15 @@ EXAMPLE_TXT = RGBColor(0x1E, 0x3A, 0x2A)
 EXAMPLE_LABEL = RGBColor(0x1E, 0x5A, 0x38)
 PH_FILL, GUIDE_FILL, HEAD_FILL, EX_FILL = "FFF2CC", "F2F2F2", "DCE6F7", "E8F3EC"
 CONTENT_WIDTH_CM = 17.0
+FIGURE_WIDTH_CM = 16.0
+FIGURE_DPI = 96.0
+MAX_FIGURE_IMAGE_BYTES = 5 << 20
+MAX_FIGURE_IMAGE_DIM = 8192
+MIN_FIGURE_IMAGE_PATH_LEN = 5
+MAX_FIGURE_IMAGE_PATH_LEN = 260
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+FIGURE_IMAGE_PATH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\.png\Z")
+_XML_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 NOT_PROVIDED = "not yet provided"
 #: Fixed so two renders of the same input produce the same core properties.
 FIXED_TIMESTAMP = datetime(2026, 1, 1, tzinfo=UTC)
@@ -392,7 +406,135 @@ def _minutes(value: Any) -> str:
     return f"{value} min" if isinstance(value, int) else _text(value)
 
 
-def packet_model(packet: dict[str, Any]) -> dict[str, Any]:
+def _sanitize_alt_text(text: str) -> str:
+    """Strip XML-illegal control characters and collapse line breaks for safe OOXML/Markdown alt text."""
+    cleaned = _XML_CONTROL_RE.sub("", text).replace("\r", " ").replace("\n", " ")
+    return " ".join(cleaned.split())
+
+
+def _validate_png_bytes(raw: bytes, image_path: str) -> tuple[int, int]:
+    """Validate PNG signature, chunk framing, CRC32 checksums, IHDR/IDAT/IEND presence, and dimensions."""
+    if len(raw) < 33 or not raw.startswith(PNG_SIGNATURE):
+        raise ValueError(f"figure image_path {image_path!r} is not a valid PNG image")
+    offset = 8
+    width = 0
+    height = 0
+    saw_ihdr = False
+    saw_idat = False
+    saw_iend = False
+    while offset < len(raw):
+        if offset + 12 > len(raw):
+            raise ValueError(f"figure image_path {image_path!r} has a truncated PNG chunk header")
+        chunk_len = struct.unpack(">I", raw[offset : offset + 4])[0]
+        chunk_type = raw[offset + 4 : offset + 8]
+        data_start = offset + 8
+        data_end = data_start + chunk_len
+        if data_end + 4 > len(raw):
+            raise ValueError(f"figure image_path {image_path!r} has a truncated PNG {chunk_type!r} chunk")
+        chunk_data = raw[data_start:data_end]
+        expected_crc = struct.unpack(">I", raw[data_end : data_end + 4])[0]
+        actual_crc = zlib.crc32(chunk_type + chunk_data) & 0xFFFFFFFF
+        if actual_crc != expected_crc:
+            raise ValueError(f"figure image_path {image_path!r} failed PNG CRC check")
+        if not saw_ihdr:
+            if chunk_type != b"IHDR" or chunk_len != 13:
+                raise ValueError(f"figure image_path {image_path!r} is missing a valid IHDR chunk")
+            width, height = struct.unpack(">II", chunk_data[:8])
+            if width < 1 or height < 1 or width > MAX_FIGURE_IMAGE_DIM or height > MAX_FIGURE_IMAGE_DIM:
+                raise ValueError(
+                    f"figure image_path {image_path!r} dimensions {width}x{height} exceed limit "
+                    f"{MAX_FIGURE_IMAGE_DIM}x{MAX_FIGURE_IMAGE_DIM}"
+                )
+            saw_ihdr = True
+        elif chunk_type == b"IDAT":
+            saw_idat = True
+        elif chunk_type == b"IEND":
+            if chunk_len != 0 or data_end + 4 != len(raw):
+                raise ValueError(f"figure image_path {image_path!r} has a malformed PNG IEND chunk")
+            saw_iend = True
+            break
+        offset = data_end + 4
+    if not (saw_ihdr and saw_idat and saw_iend):
+        raise ValueError(f"figure image_path {image_path!r} is an incomplete PNG image")
+    return width, height
+
+
+def _load_figure_image(image_path: object, repo_root: Path | None) -> tuple[str, bytes, int]:
+    """Validate and read a repo-contained PNG figure image within strict size and dimension bounds."""
+    if (
+        not isinstance(image_path, str)
+        or not (MIN_FIGURE_IMAGE_PATH_LEN <= len(image_path) <= MAX_FIGURE_IMAGE_PATH_LEN)
+        or FIGURE_IMAGE_PATH.fullmatch(image_path) is None
+    ):
+        raise ValueError(
+            "figure image_path must be a relative forward-slash .png path (5-260 chars) without traversal segments"
+        )
+    if repo_root is None:
+        raise ValueError("repo_root is required when a figure declares image_path")
+    target = safe_loader.contained_path(image_path, repo_root)
+    if target is None:
+        raise ValueError(f"figure image_path {image_path!r} escapes repo root")
+    if not target.is_file():
+        raise FileNotFoundError(errno.ENOENT, "figure image not found", image_path)
+    raw = safe_loader.read_bounded_bytes(target, max_bytes=MAX_FIGURE_IMAGE_BYTES)
+    width, _height = _validate_png_bytes(raw, image_path)
+    return image_path, raw, width
+
+
+def _figure_entries(metrics: dict[str, Any], *, repo_root: Path | None = None) -> list[dict[str, Any]]:
+    """Build rendered figure entries from a packet's `metrics` mapping."""
+    figures: list[dict[str, Any]] = []
+    for index, figure in enumerate(metrics.get("figures") or [], start=1):
+        if not isinstance(figure, dict):
+            continue
+        flags = [
+            "annotated" if figure.get("annotated") else "not annotated",
+            "baseline compared" if figure.get("baseline_compared") else "no baseline",
+        ]
+        image_path: str | None = None
+        image_bytes: bytes | None = None
+        image_width_px: int | None = None
+        raw_image_path = figure.get("image_path")
+        if raw_image_path is not None:
+            image_path, image_bytes, image_width_px = _load_figure_image(raw_image_path, repo_root)
+        figure_id = str(figure.get("id", "?"))
+        caption_text = _text(figure.get("caption"))
+        figures.append(
+            {
+                "label": f"Figure {index} ({figure_id}).",
+                "insert": None,
+                "caption": (
+                    f"{caption_text} Source: {_text(figure.get('source'))}. "
+                    f"Window: {_text(figure.get('time_range'))}. {', '.join(flags).capitalize()}."
+                ),
+                "image_path": image_path,
+                "image_bytes": image_bytes,
+                "image_width_px": image_width_px,
+                "alt_text": _sanitize_alt_text(f"{figure_id}: {caption_text}"),
+            }
+        )
+    return figures
+
+
+def _render_figures(writer: DocxWriter | MarkdownWriter, figures: list[dict[str, Any]]) -> None:
+    """Render section 3.1 figures (placeholders, embedded images, and captions) into `writer`."""
+    if not figures:
+        writer.paragraph(NOT_PROVIDED)
+        return
+    for figure in figures:
+        if figure["insert"] is not None:
+            writer.paragraph(figure["insert"])
+        if figure.get("image_path") and figure.get("image_bytes") is not None:
+            writer.figure_image(
+                str(figure["image_path"]),
+                bytes(figure["image_bytes"]),
+                str(figure.get("alt_text", figure["label"])),
+                width_px=figure.get("image_width_px"),
+            )
+        writer.paragraph((figure["label"] + " ", True), figure["caption"])
+
+
+def packet_model(packet: dict[str, Any], *, repo_root: Path | None = None) -> dict[str, Any]:
     """The same shape as template_model(), with the packet's values; absent fields say so."""
     control = validate_pir.mapping(packet.get("document_control"))
     stamps = validate_pir.mapping(control.get("timestamps"))
@@ -434,20 +576,7 @@ def packet_model(packet: dict[str, Any]) -> dict[str, Any]:
         )
 
     metrics = validate_pir.mapping(packet.get("metrics"))
-    figures = []
-    for index, figure in enumerate(metrics.get("figures") or [], start=1):
-        if not isinstance(figure, dict):
-            continue
-        flags = []
-        flags.append("annotated" if figure.get("annotated") else "not annotated")
-        flags.append("baseline compared" if figure.get("baseline_compared") else "no baseline")
-        figures.append(
-            {
-                "label": f"Figure {index} ({figure.get('id', '?')}).",
-                "insert": None,
-                "caption": f"{_text(figure.get('caption'))} Source: {_text(figure.get('source'))}. Window: {_text(figure.get('time_range'))}. {', '.join(flags).capitalize()}.",
-            }
-        )
+    figures = _figure_entries(metrics, repo_root=repo_root)
     metric_rows = [
         [
             _text(m.get("metric")),
@@ -675,6 +804,7 @@ def example_lines(section_key: str, model: dict[str, Any]) -> list[tuple[str, st
             for when, event, evidence, phase in model["timeline"]
         ]
     if section_key == "metrics":
+        # Appendix A renders the worked example as compact prose lines only, intentionally omitting figure images.
         lines = [(f"{f['label']} ", f["caption"]) for f in model["figures"]]
         lines += [
             (
@@ -942,6 +1072,21 @@ class DocxWriter:
     def page_break(self) -> None:
         self.doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
 
+    def figure_image(
+        self, image_path: str, image_bytes: bytes, alt_text: str, *, width_px: int | None = None
+    ) -> None:
+        paragraph = self.doc.add_paragraph()
+        paragraph.paragraph_format.space_after = Pt(4)
+        width_cm = FIGURE_WIDTH_CM
+        if isinstance(width_px, int) and width_px > 0:
+            natural_cm = (width_px / FIGURE_DPI) * 2.54
+            width_cm = min(FIGURE_WIDTH_CM, natural_cm)
+        try:
+            inline = paragraph.add_run().add_picture(io.BytesIO(image_bytes), width=Cm(width_cm))
+        except Exception as exc:
+            raise ValueError(f"figure image_path {image_path!r} could not be embedded as PNG") from exc
+        inline._inline.docPr.set("descr", _sanitize_alt_text(alt_text))
+
     # ---- tables
     def table(self, headers: list[str] | None, rows: list[Row], widths_cm: list[float]) -> None:
         assert abs(sum(widths_cm) - CONTENT_WIDTH_CM) < 0.01, (
@@ -1024,6 +1169,17 @@ def _md_escape(content: Cell) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
+def _md_alt_escape(text: str) -> str:
+    return (
+        _sanitize_alt_text(text)
+        .replace("\\", "\\\\")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace("(", "\\(")
+        .replace(")", "\\)")
+    )
+
+
 class MarkdownWriter:
     """Writes the same layout as markdown; the structure, not the styling."""
 
@@ -1063,6 +1219,12 @@ class MarkdownWriter:
 
     def page_break(self) -> None:
         self.lines += ["---", ""]
+
+    def figure_image(
+        self, image_path: str, image_bytes: bytes, alt_text: str, *, width_px: int | None = None
+    ) -> None:
+        del image_bytes, width_px
+        self.lines += [f"![{_md_alt_escape(alt_text)}]({image_path})", ""]
 
     def table(self, headers: list[str] | None, rows: list[Row], widths_cm: list[float]) -> None:
         columns = len(widths_cm)
@@ -1164,12 +1326,7 @@ def render(
     writer.heading(title("metrics", 3), 1)
     guide("metrics")
     writer.heading("3.1 Figures", 2)
-    if not model["figures"]:
-        writer.paragraph(NOT_PROVIDED)
-    for figure in model["figures"]:
-        if figure["insert"] is not None:
-            writer.paragraph(figure["insert"])
-        writer.paragraph((figure["label"] + " ", True), figure["caption"])
+    _render_figures(writer, model["figures"])
     writer.heading("3.2 Metric summary", 2)
     writer.table(
         ["Metric", "What it tells us", "Normal baseline", "During incident", "Source / link"],
@@ -1329,15 +1486,23 @@ def build(
     output_format: str,
     appendix: bool,
     example_packet_path: Path = DEFAULT_EXAMPLE_PACKET,
+    repo_root: Path | None = None,
 ) -> DocxWriter | MarkdownWriter:
     sections = pir_interview.load_section_catalog()
     principles = load_principles()
     if packet_path is None:
         model = template_model()
-        example_model: dict[str, Any] | None = packet_model(validate_pir.load_document(example_packet_path))
+        example_model: dict[str, Any] | None = packet_model(
+            validate_pir.load_document(example_packet_path), repo_root=REPO_ROOT
+        )
     else:
-        model = packet_model(validate_pir.load_document(packet_path))
-        example_model = packet_model(validate_pir.load_document(example_packet_path)) if appendix else None
+        effective_root = repo_root if repo_root is not None else packet_path.resolve().parent
+        model = packet_model(validate_pir.load_document(packet_path), repo_root=effective_root)
+        example_model = (
+            packet_model(validate_pir.load_document(example_packet_path), repo_root=REPO_ROOT)
+            if appendix
+            else None
+        )
     writer: DocxWriter | MarkdownWriter = DocxWriter() if output_format == "docx" else MarkdownWriter()
     render(
         writer,
@@ -1386,6 +1551,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="The packet Appendix A's worked example is rendered from.",
     )
     parser.add_argument(
+        "--repo-root",
+        default=None,
+        help="Directory that figure image_path references resolve relative to. Defaults to the packet's directory.",
+    )
+    parser.add_argument(
         "--output", help="Write here. Required for docx unless --check; markdown defaults to stdout."
     )
     parser.add_argument(
@@ -1402,13 +1572,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return args
 
 
+def _write_output_file(writer: DocxWriter | MarkdownWriter, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    writer.save(path)
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     packet_path = Path(args.packet) if args.packet else None
     try:
-        writer = build(packet_path, args.format, args.appendix, Path(args.example_packet))
+        writer = build(
+            packet_path,
+            args.format,
+            args.appendix,
+            Path(args.example_packet),
+            repo_root=Path(args.repo_root) if args.repo_root is not None else None,
+        )
     except FileNotFoundError as exc:
-        print(f"ERROR: file not found: {exc.filename}", file=sys.stderr)
+        print(f"ERROR: file not found: {exc.filename or exc}", file=sys.stderr)
         return 1
     except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -1441,7 +1622,11 @@ def main(argv: list[str]) -> int:
         return 1
 
     if args.output:
-        writer.save(Path(args.output))
+        try:
+            _write_output_file(writer, Path(args.output))
+        except OSError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         print(f"wrote {args.output}", file=sys.stderr)
     elif isinstance(writer, MarkdownWriter):
         sys.stdout.write(writer.text())

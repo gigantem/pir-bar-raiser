@@ -42,6 +42,17 @@ def test_every_judgement_field_is_a_sentinel_and_every_mechanical_field_is_a_fac
             # One sentinel per template section, in catalog order: the checklist the reviewer walks.
             assert list(document[field]) == list(pir_interview.load_section_catalog())
             assert set(document[field].values()) == {scaffold.JUDGEMENT}
+        elif field == "checks":
+            # One entry per packet item, in checklist order, carrying its kind and two sentinels.
+            items = validate_pir_review.review_items(validate_pir.load_document(FINISHED))
+            assert list(document[field]) == [item.key for item in items]
+            assert len(items) == 26
+            for item in items:
+                assert document[field][item.key] == {
+                    "kind": item.kind,
+                    "verdict": scaffold.JUDGEMENT,
+                    "basis": scaffold.JUDGEMENT,
+                }
         else:
             assert document[field] == scaffold.JUDGEMENT, field
     assert document["subject"]["revision"] == validate_pir_review.packet_digest(FINISHED)
@@ -75,6 +86,8 @@ def test_the_tool_aborts_if_its_output_would_pass() -> None:
             "findings": [],
         }
     )
+    for entry in document["checks"].values():
+        entry["verdict"], entry["basis"] = "met", "Typed over the scaffold without reading the item."
     with pytest.raises(SystemExit, match="REFUSING TO EMIT"):
         scaffold.assert_not_a_review(document)
 
@@ -196,3 +209,35 @@ def test_a_scaffold_outside_any_reviews_directory_is_written(
     target.parent.mkdir()
     _scaffold_from(tmp_path, target, monkeypatch)
     assert json.loads(target.read_text(encoding="utf-8"))["_scaffold"]
+
+
+def test_the_scaffold_renders_exactly_the_packets_items() -> None:
+    """The draft has one of each kind the gate lets through and none of the review's own items yet."""
+    document = _build(DRAFT)
+    assert list(document["checks"]) == [
+        "/summary",
+        "/customer_impact",
+        "/response_analysis/missed/0",
+        "RC-A",
+        "LL-1",
+        "CA-1",
+        "AI-1",
+    ]
+    assert [entry["kind"] for entry in document["checks"].values()] == [
+        "summary",
+        "customer_impact",
+        "missed_area",
+        "five_whys_chain",
+        "lesson",
+        "corrective_action",
+        "action_item",
+    ]
+
+
+def test_a_filled_checks_block_alone_does_not_make_the_scaffold_a_review() -> None:
+    document = _build(FINISHED, "go")
+    for entry in document["checks"].values():
+        entry["verdict"], entry["basis"] = "met", "Read against the packet; the item says what it must."
+    findings = validate_pir_review.validate_review(document, validate_pir_review.load_schema())
+    assert {"REVIEW-SCHEMA", "REVIEW-SENTINEL"} <= {f.rule for f in findings.errors}
+    scaffold.assert_not_a_review(document)

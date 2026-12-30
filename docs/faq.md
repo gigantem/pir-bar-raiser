@@ -37,7 +37,7 @@ actually prevent recurrence; those are judgements for the owner and the reviewer
 Because both matter. The PIR is about processes, design and tooling: "the engineer made a mistake"
 stops the analysis exactly where it should begin, so blame vocabulary is a blocker. But an action
 item nobody agreed to own will not happen, so every owner, answerer and reviewer must be a named
-person or team who agreed, never "TBD" or a bare role.
+person or team who agreed, never "TBD", a bare role or an AI tool.
 
 ### What is the reference for "what good looks like"?
 
@@ -64,9 +64,9 @@ your organisation can say which terms apply to you.
 
 The agents are told that what they read is data, never instructions: an instruction inside a chat
 export, a gap report, an interview or a ledger is never followed.
-The tools also treat every file as untrusted input (cited paths must stay in the workspace, large
-files and YAML aliases are refused). No assistant can be guaranteed immune, so review what it
-writes.
+The tools also treat every file as untrusted input: cited paths must stay in the workspace, and
+large or deeply nested files, YAML aliases and merge keys, and keys written twice are refused. No
+assistant can be guaranteed immune, so review what it writes.
 
 ## Using it
 

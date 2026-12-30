@@ -8,7 +8,7 @@
   "reviewer": "pir-reviewer",
   "review_stage": "readiness",
   "status": "FAIL",
-  "summary": "Not ready for team review. The validator reports 16 blocking gaps across eight sections, and beyond those the one Five Whys chain stops at a configuration fact rather than the process that allowed it, and the single action item would not prevent recurrence. The owner interview generated from this packet is the next step.",
+  "summary": "Not ready for team review. The validator reports 16 blocking gaps across eight sections, and beyond those the one Five Whys chain stops at a configuration fact rather than the process that allowed it, and the single action item would not prevent recurrence. The summary, the customer impact, the chain, the lesson and the action item are judged not met; the owner interview generated from this packet is the next step.",
   "gate_evidence": {
     "derived_by": "tools/render_pir_review_scaffold.py",
     "validator_status": "FAIL",
@@ -36,8 +36,8 @@
     ]
   },
   "clarification_ledgers": [],
-  "blocker_count": 2,
-  "non_blocker_count": 1,
+  "blocker_count": 4,
+  "non_blocker_count": 2,
   "waiver_count": 0,
   "findings": [
     {
@@ -73,20 +73,90 @@
       "rationale": "Forty-three minutes are invisible, which is most of the time to know. Without the rejected Catalogue hypothesis the reader cannot see where the time went, and the resolution chain has nothing to start from.",
       "required_fix": "Add a row for each hypothesis with the evidence that proved or rejected it.",
       "rule": "PIR-TIMELINE-NO-DIAGNOSIS"
+    },
+    {
+      "id": "FIND-004",
+      "severity": "blocker",
+      "category": "summary",
+      "section": "summary",
+      "target": "$.summary",
+      "evidence": "'Customers could not place orders for a while after a configuration change went out.' No service name, no figure, no date; 'the team will look at alerting and dashboards as well as the change process'.",
+      "rationale": "A reader with no context learns neither which service failed, nor how much, nor when, and the closing sentence promises a look rather than a change. The gate reports the three gaps (PIR-SUMMARY-SERVICE, PIR-SUMMARY-NUMBER, PIR-SUMMARY-DATE); the summary is judged not met on them.",
+      "required_fix": "Write it last, after the body: name Order Capture API, the 5xx rate and the 09:12 to 10:26 AEST window on 3 September 2026, the sequence, and the counted impact, and point at the corrective actions by id.",
+      "rule": "PIR-SUMMARY-SERVICE"
+    },
+    {
+      "id": "FIND-005",
+      "severity": "blocker",
+      "category": "customer_impact",
+      "section": "customer_impact",
+      "target": "$.customer_impact.how_many",
+      "evidence": "'Some customers; the exact number is still being worked out.' How counted: 'Not yet counted.' Business effect: 'Not yet assessed.' Contacted: 'Not yet.'",
+      "rationale": "The impact is neither counted nor costed and no method is named, so the summary's figure and the SLO consumption cannot be stated; the duration and data integrity are the only finished fields.",
+      "required_fix": "Count the failed submissions and distinct customers from the gateway access logs for 09:12 to 10:26, record the query, and state the business effect and who was contacted.",
+      "clarification_question": "Which log or query gives the number of failed submissions and distinct customers in the window?",
+      "rule": "PIR-IMPACT-QUANTIFIED"
+    },
+    {
+      "id": "FIND-006",
+      "severity": "warning",
+      "category": "traceability",
+      "section": "lessons",
+      "target": "LL-1",
+      "evidence": "'We treated a change that quadrupled concurrency as low risk because it did not touch code.' Root cause RC-A: 'The concurrency setting was raised without raising the connection pool.'",
+      "rationale": "The lesson is about the change-risk classification, but the chain it cites stops at the change itself and never reaches that classification, so the lesson claims more than its cause supports.",
+      "required_fix": "Extend RC-A to the change policy (FIND-001); the lesson then traces to it as written."
     }
   ],
   "coverage": {
     "document_control": "The lifecycle instants are complete and in order, but time to detect is declared 15 where the timestamps give 9: it was taken from the alert, not the first customer report.",
-    "summary": "Does not name the service and carries no figure and no date; 'the team will look at' promises no specific change. The gate reports all three, so no separate finding.",
+    "summary": "Does not name the service and carries no figure and no date; 'the team will look at' promises no specific change (FIND-004, which the gate also reports).",
     "timeline": "The phase anchors are present, but nothing is recorded between the 09:31 war room and the 10:14 rollback decision (FIND-003).",
     "metrics": "One figure, neither compared with a baseline nor annotated; the table reports an hourly average that hides the 11% peak.",
-    "customer_impact": "Not counted ('Some customers'), business effect not yet assessed and no partner contacted; the duration and data integrity are stated.",
+    "customer_impact": "Not counted ('Some customers'), business effect not yet assessed and no partner contacted; the duration and data integrity are stated (FIND-005).",
     "response_analysis": "Only the detection gap is recorded. Diagnosis and remediation are missing, and CH-2 has no chain.",
     "five_whys": "One failure chain of two whys that ends at the change itself rather than the process that allowed it (FIND-001); there is no detection or resolution chain.",
-    "lessons": "LL-1 is specific and honest, but it reaches further than RC-A supports: the chain does not yet reach the change policy the lesson names.",
+    "lessons": "LL-1 is specific and honest, but it reaches further than RC-A supports: the chain does not yet reach the change policy the lesson names (FIND-006).",
     "corrective_actions": "CA-1 names a concrete outcome for LL-1. Nothing addresses detection or diagnosis, which the missing chains would surface.",
     "action_items": "AI-1 is an investigation with a placeholder owner who has not agreed, and its recurrence effect is unwritten (FIND-002).",
     "review": "A draft with no review stage or open question recorded yet, which is where a packet stands before team review.",
     "cross_cutting": "The prose is about the change, the pool and the alert, never a person. The placeholder owner and the unwritten recurrence effect on AI-1 are reported by the gate."
+  },
+  "checks": {
+    "/summary": {
+      "kind": "summary",
+      "verdict": "not_met",
+      "basis": "Names no service, carries no figure and no date, and 'the team will look at' promises no change (FIND-004)."
+    },
+    "/customer_impact": {
+      "kind": "customer_impact",
+      "verdict": "not_met",
+      "basis": "'Some customers', 'Not yet counted', 'Not yet assessed', 'Not yet': the impact is neither counted nor costed; only the duration and data integrity are finished (FIND-005)."
+    },
+    "/response_analysis/missed/0": {
+      "kind": "missed_area",
+      "verdict": "met",
+      "basis": "The detection gap names the alert's 5% for 10 minutes threshold and the 15 and 6 minutes it cost, and the effect counts the 9 minutes with no signal inside the 74-minute window."
+    },
+    "RC-A": {
+      "kind": "five_whys_chain",
+      "verdict": "not_met",
+      "basis": "Two whys ending at the change diff; the root cause describes the change, not the policy that let it ship untested (FIND-001)."
+    },
+    "LL-1": {
+      "kind": "lesson",
+      "verdict": "not_met",
+      "basis": "In the first person plural and specific, but it reaches the change-risk classification, which RC-A's chain never gets to (FIND-006)."
+    },
+    "CA-1": {
+      "kind": "corrective_action",
+      "verdict": "met",
+      "basis": "Reclassifying capacity-affecting configuration as performance-impacting, with a load test and a canary, is a concrete outcome for LL-1 and would prevent this failure."
+    },
+    "AI-1": {
+      "kind": "action_item",
+      "verdict": "not_met",
+      "basis": "'Investigate the change policy', a placeholder owner who has not agreed, and an unwritten recurrence effect: an activity with no done state and nobody behind it (FIND-002)."
+    }
   }
 }

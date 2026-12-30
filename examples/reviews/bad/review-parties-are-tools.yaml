@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "The reviewer is an AI tool and another accepted a waived finding: no one accountable formed the judgements or owns the residual risk."
+kind: review
+base: examples/reviews/good/order-capture-go-review.json
+expect: [REVIEW-PARTY-PLACEHOLDER]
+mutations:
+  - {op: replace, path: /reviewer, value: Claude}
+  - {op: add, path: /findings/0/waiver, value: {by: Copilot, reason: "Accepted as residual risk for this release."}}

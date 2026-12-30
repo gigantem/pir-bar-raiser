@@ -215,30 +215,261 @@ def test_partially_resolved_needs_both_settled_and_open(schema: dict) -> None:
     assert any("no question is open" in f.message for f in findings.items)
 
 
+# ------------------------------------------------------------ a RESOLVED ledger and its packet
+
+
+def _still_failing(findings: validate_pir_ledger.Findings) -> set[str]:
+    return {f.path for f in findings.items if f.rule == "LEDGER-RESOLVED-STILL-FAILING"}
+
+
+def _write_packet(tree: Path, packet: dict) -> None:
+    target = tree / "examples" / "good" / FINISHED_PACKET.name
+    target.write_text(yaml.safe_dump(packet, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+def test_a_resolved_ledger_whose_packet_still_fails_names_every_answer_that_did_not_land(
+    tree: Path, schema: dict
+) -> None:
+    """The draft still fails every blocking rule the sixteen blocking questions were asked about:
+    every pointer the ledger records could resolve and it would still not be RESOLVED. The four
+    advisory questions' rules only warn, and a warning is not a failure."""
+    ledger = _resolved()
+    ledger["scope"]["packet"] = "examples/draft/order-capture-draft.yaml"
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    blocking = {f"$.questions[{i}]" for i, q in enumerate(ledger["questions"]) if q["blocking"]}
+    assert len(blocking) == 16
+    assert _still_failing(findings) == blocking
+
+
+def test_an_advisory_warning_that_remains_is_not_a_failure(tree: Path, schema: dict) -> None:
+    """With no diagnosis row the finished packet still passes, warning PIR-TIMELINE-NO-DIAGNOSIS; Q-002
+    asked about it. The gate passes, so the ledger is not failing; the review faces the warning."""
+    packet = yaml.safe_load(FINISHED_PACKET.read_text(encoding="utf-8"))
+    for row in packet["timeline"]:
+        if row.get("phase") == "diagnosis":
+            row["phase"] = "detection"
+    _write_packet(tree, packet)
+    findings = validate_pir_ledger.validate_ledger(_resolved(), schema, repo_root=tree)
+    assert _still_failing(findings) == set(), [f.render() for f in findings.items]
+
+
+@pytest.mark.parametrize("applied_to", [["key_timings/time_to_detect_minutes"], "/timeline/5", {"a": 1}])
+def test_a_malformed_pointer_is_a_finding_not_a_crash(tree: Path, schema: dict, applied_to) -> None:
+    ledger = _resolved()
+    ledger["questions"][0]["applied_to"] = applied_to
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    assert {"LEDGER-APPLIED-UNRESOLVED", "LEDGER-SCHEMA"} & set(_rules(findings))
+
+
+def test_a_settled_question_with_a_malformed_rule_is_not_a_crash(tree: Path, schema: dict) -> None:
+    ledger = _resolved()
+    ledger["scope"]["packet"] = "examples/draft/order-capture-draft.yaml"
+    ledger["questions"][0].update(status="waived", waiver={"reason": "x"}, rule=["PIR-TIMINGS-DECLARED"])
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    assert "LEDGER-SCHEMA" in _rules(findings)
+
+
+def test_the_finished_packet_satisfies_its_resolved_ledger(tree: Path, schema: dict) -> None:
+    findings = validate_pir_ledger.validate_ledger(_resolved(), schema, repo_root=tree)
+    assert _still_failing(findings) == set()
+
+
+def test_only_a_resolved_ledger_is_held_to_the_packet_gate(tree: Path, schema: dict) -> None:
+    """A ledger part-way through is expected to name a packet that still fails."""
+    ledger = _resolved()
+    ledger["scope"]["packet"] = "examples/draft/order-capture-draft.yaml"
+    ledger["status"] = "PARTIALLY_RESOLVED"
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    assert _still_failing(findings) == set()
+
+
+@pytest.mark.parametrize(
+    ("q8_waived", "charged"),
+    [(True, set()), (False, {"$.questions[6]", "$.questions[7]"})],
+    ids=["q8-waived", "q8-answered"],
+)
+def test_a_finding_a_settled_question_accounts_for_is_not_charged_to_an_answer(
+    tree: Path, schema: dict, q8_waived: bool, charged: set[str]
+) -> None:
+    """Q-007 and Q-008 share PIR-MISSED-AREAS. With the remediation entry gone the rule fires once: a
+    waived Q-008 accounts for it, so the answered Q-007 is not charged; an answered Q-008 cannot, and
+    then neither answer can say which of them landed."""
+    packet = yaml.safe_load(FINISHED_PACKET.read_text(encoding="utf-8"))
+    del packet["response_analysis"]["missed"][2]
+    _write_packet(tree, packet)
+    ledger = _resolved()
+    q8 = ledger["questions"][7]
+    if q8_waived:
+        q8.update(
+            status="waived",
+            waiver={"reason": "Remediation was a single rollback; the owner records nothing slowed it."},
+            applied_to=[],
+        )
+    else:
+        q8["applied_to"] = ["/response_analysis/missed/1"]
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    assert _still_failing(findings) == charged, [f.render() for f in findings.items]
+
+
+@pytest.mark.parametrize("text", ["{unclosed", "- a\n- list\n", ""], ids=["broken", "list", "empty"])
+def test_a_packet_that_cannot_be_read_is_a_finding_not_a_crash(tree: Path, schema: dict, text: str) -> None:
+    (tree / "examples" / "good" / FINISHED_PACKET.name).write_text(text, encoding="utf-8")
+    findings = validate_pir_ledger.validate_ledger(_resolved(), schema, repo_root=tree)
+    assert any(
+        f.rule == "LEDGER-APPLIED-UNRESOLVED" and "could not be loaded" in f.message for f in findings.errors
+    ), [f.render() for f in findings.items]
+
+
+# -------------------------------------------------------------- where an answer says it went
+
+
+@pytest.mark.parametrize("pointer", ["", "/key_timings", "/timeline", "/document_control"])
+def test_a_pointer_to_the_whole_packet_or_a_whole_section_is_a_warning(
+    tree: Path, schema: dict, pointer: str
+) -> None:
+    ledger = _resolved()
+    ledger["questions"][0]["applied_to"] = [pointer]
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    assert [f.path for f in findings.warnings if f.rule == "LEDGER-APPLIED-CONTAINER"] == [
+        "$.questions[0].applied_to[0]"
+    ]
+    assert not [f for f in findings.errors if f.rule.startswith("LEDGER-APPLIED")]
+
+
+@pytest.mark.parametrize(
+    "pointer", ["/summary", "/timeline/5", "/five_whys/1", "/key_timings/time_to_detect_minutes"]
+)
+def test_a_field_or_an_entry_is_where_an_answer_lands(tree: Path, schema: dict, pointer: str) -> None:
+    ledger = _resolved()
+    ledger["questions"][0]["applied_to"] = [pointer]
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    assert "LEDGER-APPLIED-CONTAINER" not in _rules(findings)
+
+
+def test_an_answer_applied_only_outside_its_section_is_a_warning(tree: Path, schema: dict) -> None:
+    ledger = _resolved()
+    for question in ledger["questions"]:
+        question["applied_to"] = ["/id"]
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    elsewhere = [f for f in findings.items if f.rule == "LEDGER-APPLIED-ELSEWHERE"]
+    assert {f.path for f in elsewhere} == {f"$.questions[{i}].applied_to" for i in range(20)}
+    assert all(f.severity == validate_pir_ledger.WARNING for f in elsewhere)
+
+
+def test_an_answer_that_also_reaches_a_neighbouring_section_is_not_elsewhere(
+    tree: Path, schema: dict
+) -> None:
+    """The committed Q-011 is asked about five_whys and also adds a channel of inquiry."""
+    ledger = _resolved()
+    assert ledger["questions"][10]["applied_to"][0].startswith("/response_analysis/")
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    assert "LEDGER-APPLIED-ELSEWHERE" not in _rules(findings)
+    ledger["questions"][10]["applied_to"] = ledger["questions"][10]["applied_to"][:1]
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    assert [f.path for f in findings.items if f.rule == "LEDGER-APPLIED-ELSEWHERE"] == [
+        "$.questions[10].applied_to"
+    ]
+
+
+# ------------------------------------------------------------------------- when it was answered
+
+
+@pytest.mark.parametrize(
+    "answered_at",
+    ["1999-01-01", "2026-09-01", "2026-09-03T09:11:00+10:00", "2026-09-02T23:11:00Z"],
+    ids=["1999", "the-day-before-everywhere", "a-minute-before", "a-minute-before-in-utc"],
+)
+def test_an_answer_given_before_the_incident_began_is_refused(
+    tree: Path, schema: dict, answered_at: str
+) -> None:
+    """The finished packet's impact start is 2026-09-03T09:12:00+10:00, which is 2026-09-02 in UTC: a
+    bare date is refused only when it was before the incident on every clock."""
+    ledger = _resolved()
+    ledger["questions"][0]["answered_at"] = answered_at
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    assert [f.path for f in findings.errors if f.rule == "LEDGER-DATE-INVALID"] == [
+        "$.questions[0].answered_at"
+    ]
+
+
+@pytest.mark.parametrize(
+    "answered_at",
+    ["2026-09-03", "2026-09-02", "2026-09-03T09:12:00+10:00", "2026-09-02T23:30:00Z", "2026-09-05"],
+    ids=["the-day-itself", "the-day-it-began-in-utc", "the-instant-itself", "after-in-utc", "two-days-later"],
+)
+def test_an_answer_given_once_the_incident_began_is_accepted(
+    tree: Path, schema: dict, answered_at: str
+) -> None:
+    ledger = _resolved()
+    ledger["questions"][0]["answered_at"] = answered_at
+    findings = validate_pir_ledger.validate_ledger(ledger, schema, repo_root=tree)
+    assert "LEDGER-DATE-INVALID" not in _rules(findings)
+
+
+# ------------------------------------------------------------------------ blameless answers
+
+
+@pytest.mark.parametrize(
+    ("place", "path"),
+    [
+        (lambda led, t: led["questions"][0].__setitem__("answer", t), "$.questions[0].answer"),
+        (lambda led, t: led["questions"][0].__setitem__("notes", [t]), "$.questions[0].notes[0]"),
+        (lambda led, t: led.__setitem__("notes", [t]), "$.notes[0]"),
+        (
+            lambda led, t: led["questions"][4].update(status="waived", waiver={"reason": t}, applied_to=[]),
+            "$.questions[4].waiver.reason",
+        ),
+    ],
+    ids=["answer", "question-note", "ledger-note", "waiver-reason"],
+)
+def test_blame_in_what_people_said_is_refused(schema: dict, place, path: str) -> None:
+    ledger = _resolved()
+    place(ledger, "The rollback was slow because of human error on the release desk.")
+    findings = validate_pir_ledger.validate_ledger(ledger, schema)
+    assert path in {f.path for f in findings.errors if f.rule == "LEDGER-BLAME-LANGUAGE"}
+
+
+def test_a_deferral_reason_is_held_to_the_lexicon_too(schema: dict) -> None:
+    ledger = yaml.safe_load((GOOD_DIR / "order-capture-draft-L01-partial.yaml").read_text(encoding="utf-8"))
+    ledger["questions"][12]["deferral"]["reason"] = "Waiting on the engineer who was careless with the query."
+    findings = validate_pir_ledger.validate_ledger(ledger, schema)
+    assert [f.path for f in findings.errors if f.rule == "LEDGER-BLAME-LANGUAGE"] == [
+        "$.questions[12].deferral.reason"
+    ]
+
+
+def test_the_interviews_own_question_text_is_not_the_answerers_words(schema: dict) -> None:
+    """The question is the interview's text, held to the interview, not to the lexicon here."""
+    ledger = _resolved()
+    ledger["questions"][0]["question"] = "Was this human error?"
+    findings = validate_pir_ledger.validate_ledger(ledger, schema)
+    assert "LEDGER-BLAME-LANGUAGE" not in _rules(findings)
+
+
 # ----------------------------------------------------------------------------------- the CLI
 
 
 def test_cli_passes_good_and_fails_bad(tmp_path: Path, capsys) -> None:
     assert validate_pir_ledger.main([str(RESOLVED)]) == 0
-    assert "2 external reference(s)" in capsys.readouterr().err
+    assert "2 external reference(s)" in capsys.readouterr().out
     bad = _resolved()
     bad["finding_counts"]["open"] = 5
     bad_path = tmp_path / "bad.yaml"
     bad_path.write_text(yaml.safe_dump(bad, sort_keys=False), encoding="utf-8")
     assert validate_pir_ledger.main([str(bad_path)]) == 1
-    assert "LEDGER-COUNTS" in capsys.readouterr().err
+    assert "LEDGER-COUNTS" in capsys.readouterr().out
 
 
 def test_cli_reports_an_unreadable_ledger(tmp_path: Path, capsys) -> None:
     unreadable = tmp_path / "x.yaml"
     unreadable.write_text("- not\n- a\n- ledger\n", encoding="utf-8")
     assert validate_pir_ledger.main([str(unreadable)]) == 1
-    assert "could not be read" in capsys.readouterr().err
+    assert "could not be read" in capsys.readouterr().out
 
 
 def test_cli_honours_repo_root(tree: Path, capsys) -> None:
     empty = tree / "empty"
     empty.mkdir()
     assert validate_pir_ledger.main([str(RESOLVED), "--repo-root", str(empty)]) == 1
-    assert "LEDGER-PATH-UNRESOLVED" in capsys.readouterr().err
+    assert "LEDGER-PATH-UNRESOLVED" in capsys.readouterr().out
     assert validate_pir_ledger.main([str(RESOLVED), "--repo-root", str(tree)]) == 0

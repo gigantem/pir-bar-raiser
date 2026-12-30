@@ -1,5 +1,26 @@
 # PIR Assessor release notes
 
+## 0.3.0 (2026-12-30)
+
+- **Optional metric figure PNG embedding.** `schemas/pir-packet.schema.json` adds an optional
+  relative `image_path` on `metrics.figures[]`, and `tools/render_pir_docx.py` embeds local PNG
+  graphs into rendered `.docx` and Markdown PIRs. Paths are contained inside the packet directory
+  (or `--repo-root`), symlinks and path traversal are refused, PNG headers and a 5 MiB cap are
+  enforced, and unreadable or unsafe images fall back to caption text with a warning on stderr.
+- **Canonical `verdict-v1` JSON contract.** `tools/validate_pir.py` and `tools/validate_pir_review.py`
+  now support `--format json` (compact single-line JSONL), `--correlation-id`, and
+  `--trigger-source` (`interactive`, `automated`, `scheduled`, `ci`), conforming to
+  `schemas/verdict-v1.schema.json`. `validate_pir.py --gap-report` writes a top-level JSON array of
+  `verdict-v1` envelopes atomically after target-path validation, and
+  `tools/generate_pir_interview.py --gap-report` consumes the `verdict-v1` array format directly.
+- **Extracted shared core modules.** Bounded YAML/JSON loading (`tools/safe_loader.py`), stdlib-only
+  Unicode-folded lexicon matching (`tools/lexicon_matcher.py`), and stdlib-only `verdict-v1`
+  envelope helpers (`tools/verdict_v1.py`) are extracted from `validate_pir.py`, exported publicly,
+  and bundled into both extensions.
+- **Catalog & schema updates.** `catalogs/blame-lexicon.yaml` bumped to `0.2`,
+  `catalogs/vague-action-lexicon.yaml` bumped to `0.3`, and `schemas/pir-packet.schema.json`
+  `$defs/timestamp` accepts optional fractional seconds.
+
 ## 0.2.1 (2026-10-27)
 
 - **Security.** The agents' prerequisite check and the install command now run Python with `-P`

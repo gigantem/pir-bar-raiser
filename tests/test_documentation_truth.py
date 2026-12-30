@@ -166,7 +166,7 @@ def test_the_other_files_are_still_validated_when_one_cannot_be_opened(tmp_path:
         check=False,
     )
     assert result.returncode == 2
-    assert f"PASS {good}" in result.stderr
+    assert f"PASS {good}" in result.stdout
 
 
 @pytest.mark.parametrize(

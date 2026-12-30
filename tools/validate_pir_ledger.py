@@ -10,10 +10,17 @@ validator's findings are. Three lessons shape it: every cited path resolves or d
 question. Two rules are new here because the ledger now has an interview and a packet to be
 held against: the ledger's questions are the interview's questions (same ids, rules, sections
 and blocking flags, none missing), and every `applied_to` pointer names something that exists
-in the packet, which is what "the answer reached the packet" means mechanically.
+in the packet. A RESOLVED ledger goes further: the packet it names is run through the packet gate,
+and an answered question whose rule still fails there did not reach the packet, whatever its
+pointers say. A pointer to the whole packet or a whole section, or an answer none of whose
+pointers is in the section the interview asked about, is a warning: it does not say where the
+answer went. Answers, notes and reasons are held to the packet's blame lexicon, and no answer is
+dated before the incident began.
 
 Exit 0 when every ledger passes; 1 otherwise, listing each finding; 2 when it could not run (a wrong
-argument, an unreadable schema, or a ledger that cannot be opened).
+argument, an unreadable schema or one without the date shape, a ledger that cannot be opened, or a
+fault in the validator itself, when that ledger's findings are incomplete). Each verdict and its
+findings are printed on stdout; progress and the reason a run stopped go to stderr.
 """
 
 from __future__ import annotations
@@ -22,8 +29,9 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -64,32 +72,17 @@ RULES: dict[str, str] = {
     "LEDGER-BLOCKING-DEFERRED": WARNING,
     "LEDGER-SCOPE-EXTERNAL": ERROR,
     "LEDGER-DATE-INVALID": ERROR,
+    "LEDGER-RESOLVED-STILL-FAILING": ERROR,
+    "LEDGER-APPLIED-CONTAINER": WARNING,
+    "LEDGER-APPLIED-ELSEWHERE": WARNING,
+    "LEDGER-BLAME-LANGUAGE": ERROR,
 }
 
-#: Values that name a channel or a tool rather than someone who can be asked. With the packet's
-#: placeholders and role words (validate_pir.owner_placeholder) they are the generic answerers. A
-#: denylist, matched against the whole normalised value: it proves a value IS generic and never that
-#: a value IS a person. "Order Capture product owner (A. Example)" passes because it carries a name;
-#: "product owner", "the on-call engineer", "ChatGPT" and "HUMAN_CONFIRM_OWNER" do not.
-CHANNELS_AND_TOOLS: tuple[str, ...] = (
-    "interview",
-    "chat",
-    "agent",
-    "assistant",
-    "ai",
-    "llm",
-    "bot",
-    "model",
-    "chatgpt",
-    "claude",
-    "copilot",
-    "gemini",
-    "me",
-    "myself",
-    "i",
-)
+#: The generic answerers: the packet's placeholders, role words, channels and tools, all of which
+#: validate_pir.owner_placeholder refuses. "Order Capture product owner (A. Example)" passes because
+#: it carries a name; "product owner", "the on-call engineer", "ChatGPT" and "HUMAN_CONFIRM_OWNER" do not.
 GENERIC_ANSWERERS: tuple[str, ...] = (
-    validate_pir.PLACEHOLDER_OWNERS + validate_pir.ROLE_WORDS + CHANNELS_AND_TOOLS
+    validate_pir.PLACEHOLDER_OWNERS + validate_pir.ROLE_WORDS + validate_pir.CHANNELS_AND_TOOLS
 )
 
 #: Whole answers (or answer sources) that say nothing yet. Narrower than the packet's evidence list:
@@ -132,10 +125,12 @@ class Findings:
 
 
 def load_schema(path: Path = DEFAULT_SCHEMA_PATH) -> dict[str, Any]:
+    """The ledger schema, refused unless it carries the date shape `LEDGER-DATE-INVALID` reads."""
     with path.open(encoding="utf-8") as handle:
         schema = json.load(handle)
     if not isinstance(schema, dict):
         raise ValueError(f"{path}: schema root must be a JSON object")
+    validate_pir.schema_shape(schema, "date")
     return schema
 
 
@@ -148,12 +143,9 @@ def looks_like_path(value: str) -> bool:
 
 
 def generic_answerer(value: str) -> str | None:
-    """Why `value` names nobody who can be asked (a placeholder, a role, a channel, a tool), or None."""
-    reason = validate_pir.owner_placeholder(value)
-    if reason:
-        return reason
-    core = validate_pir.core_text(value)
-    return core if core in CHANNELS_AND_TOOLS else None
+    """Why `value` names nobody who can be asked (a placeholder, a role, a channel, a tool), or None.
+    The same test as an owner's: whoever answers must be someone a reader could go back to."""
+    return validate_pir.owner_placeholder(value)
 
 
 def non_answer(value: Any) -> str | None:
@@ -175,6 +167,72 @@ def parse_ledger_date(value: str) -> date | datetime | None:
         return date.fromisoformat(value) if len(value) == 10 else datetime.fromisoformat(value)
     except ValueError:
         return None
+
+
+#: The furthest west any clock runs behind UTC: a calendar day before the instant's date there was
+#: before the instant everywhere.
+WESTMOST_OFFSET = timedelta(hours=12)
+
+
+def before(value: date | datetime, instant: datetime) -> bool:
+    """Whether a ledger date certainly falls before `instant`. A bare date, or a timestamp without an
+    offset, says nothing about the writer's clock, so it is early only when it is a day before the
+    instant's date on the westmost clock: an answer written in UTC on the day the incident began
+    there is never refused."""
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value < instant
+    day = value.date() if isinstance(value, datetime) else value
+    return day < (instant.astimezone(UTC) - WESTMOST_OFFSET).date()
+
+
+#: The furthest east any clock runs ahead of UTC: a calendar day after the instant's date there was
+#: after the instant everywhere.
+EASTMOST_OFFSET = timedelta(hours=14)
+
+
+def after(value: date | datetime, instant: datetime) -> bool:
+    """Whether a ledger date certainly falls after `instant`; the reverse of `before`. A bare date is
+    late only when it is a day after the instant's date on the eastmost clock."""
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value > instant
+    day = value.date() if isinstance(value, datetime) else value
+    return day > (instant.astimezone(UTC) + EASTMOST_OFFSET).date()
+
+
+#: The packet's top-level key a JSON path such as `$.metrics.summary[0].metric` starts with.
+TOP_LEVEL_KEY = re.compile(r"^\$\.([^.\[]+)")
+
+
+def asked_section(question: dict[str, Any]) -> str | None:
+    """The packet's top-level key the interview asked about (its `applies_to`, else its `path`), or None."""
+    for field in ("applies_to", "path"):
+        value = question.get(field)
+        if isinstance(value, str):
+            match = TOP_LEVEL_KEY.match(value)
+            if match:
+                return match.group(1)
+    return None
+
+
+def ledger_prose(ledger: dict[str, Any]):
+    """Every field of the ledger written in someone's own words: (path, text). The questions are the
+    interview's text and the rule ids are closed vocabulary, so both are left out."""
+    for index, note in enumerate(validate_pir.sequence(ledger.get("notes"))):
+        if isinstance(note, str):
+            yield f"$.notes[{index}]", note
+    for index, question in enumerate(validate_pir.sequence(ledger.get("questions"))):
+        if not isinstance(question, dict):
+            continue
+        where = f"$.questions[{index}]"
+        if isinstance(question.get("answer"), str):
+            yield f"{where}.answer", question["answer"]
+        for note_index, note in enumerate(validate_pir.sequence(question.get("notes"))):
+            if isinstance(note, str):
+                yield f"{where}.notes[{note_index}]", note
+        for field in ("deferral", "waiver"):
+            reason = validate_pir.mapping(question.get(field)).get("reason")
+            if isinstance(reason, str):
+                yield f"{where}.{field}.reason", reason
 
 
 # ------------------------------------------------------------------------------------- rules
@@ -210,7 +268,7 @@ def validate_question(question: dict[str, Any], index: int, out: Findings) -> No
             out.rule("LEDGER-OPEN-HAS-ANSWER", f"{qid} is open but carries a deferral or waiver", where)
         return
 
-    if status not in SETTLED:
+    if not isinstance(status, str) or status not in SETTLED:
         return  # the schema has already reported the status
 
     for field, value in (("answered_by", answered_by), ("answered_at", answered_at)):
@@ -280,7 +338,7 @@ def validate_question(question: dict[str, Any], index: int, out: Findings) -> No
 
 def validate_dates(ledger: dict[str, Any], schema: dict[str, Any], out: Findings) -> None:
     """A date the schema's shape accepts but the calendar does not ("2026-13-45"), as for packets."""
-    shape = re.compile(str(schema.get("$defs", {}).get("date", {}).get("pattern", "^$")))
+    shape = validate_pir.schema_shape(schema, "date")
     for index, question in enumerate(ledger.get("questions") or []):
         if not isinstance(question, dict):
             continue
@@ -422,12 +480,16 @@ def validate_references(
     return packet_path, interview_path
 
 
-def validate_against_interview(ledger: dict[str, Any], interview_path: Path, out: Findings) -> None:
+def validate_against_interview(
+    ledger: dict[str, Any], interview_path: Path, out: Findings
+) -> dict[str, dict[str, Any]] | None:
+    """The ledger's questions are the interview's. Returns the interview's questions by id, or None
+    when it could not be read (which is reported)."""
     try:
         interview = pir_interview.load_interview(interview_path)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         out.rule("LEDGER-INTERVIEW-MISMATCH", f"interview could not be loaded: {exc}", "$.scope.interview")
-        return
+        return None
     scope = validate_pir.mapping(ledger.get("scope"))
     for field in ("packet_id", "round"):
         if scope.get(field) != interview.get(field):
@@ -477,28 +539,139 @@ def validate_against_interview(ledger: dict[str, Any], interview_path: Path, out
             f"interview question {qid} ({asked[qid]['rule']}) has no ledger entry",
             "$.questions",
         )
+    return asked
 
 
-def validate_applied_to(ledger: dict[str, Any], packet_path: Path, out: Findings) -> None:
+def validate_applied_sections(
+    ledger: dict[str, Any], asked: dict[str, dict[str, Any]], out: Findings
+) -> None:
+    """An answer lands, at least in part, in the section its question was about. An answer to a timing
+    question applied only to `/id` names a place, but not the place the answer went. One pointer in
+    the asked section is enough: an honest answer often also touches a neighbour."""
+    for index, question in enumerate(ledger.get("questions") or []):
+        if not isinstance(question, dict):
+            continue
+        pointers = [p for p in validate_pir.sequence(question.get("applied_to")) if isinstance(p, str)]
+        heads: list[list[str]] = []
+        for pointer in pointers:
+            try:
+                heads.append(json_pointer.segments(pointer)[:1])
+            except json_pointer.PointerError:
+                continue  # not a pointer at all: LEDGER-APPLIED-UNRESOLVED reports it
+        section = asked_section(asked.get(str(question.get("id")), {}))
+        if not heads or section is None:
+            continue
+        if [section] not in heads:
+            out.rule(
+                "LEDGER-APPLIED-ELSEWHERE",
+                f"{question.get('id')} was asked about {section}, but none of its applied_to pointers "
+                f"({', '.join(pointers)}) is in {section}; say where in the packet the answer went",
+                f"$.questions[{index}].applied_to",
+            )
+
+
+def load_packet(packet_path: Path, out: Findings) -> dict[str, Any] | None:
+    """The packet the ledger names, or None when it cannot be read: a ledger finding, not a crash."""
     try:
-        packet = validate_pir.load_document(packet_path)
+        return validate_pir.load_document(packet_path)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         out.rule("LEDGER-APPLIED-UNRESOLVED", f"packet could not be loaded: {exc}", "$.scope.packet")
-        return
+        return None
+
+
+def validate_applied_to(ledger: dict[str, Any], packet: dict[str, Any], out: Findings) -> None:
+    """Every pointer names something in the packet, and something smaller than a whole section."""
     for index, question in enumerate(ledger.get("questions") or []):
         if not isinstance(question, dict):
             continue
         for pointer_index, pointer in enumerate(question.get("applied_to") or []):
             if not isinstance(pointer, str):
                 continue
+            where = f"$.questions[{index}].applied_to[{pointer_index}]"
             try:
-                json_pointer.resolve(packet, pointer)
+                target = json_pointer.resolve(packet, pointer)
             except json_pointer.PointerError as exc:
                 out.rule(
                     "LEDGER-APPLIED-UNRESOLVED",
                     f"{question.get('id')} claims its answer landed at {pointer}, which does not exist in the packet ({exc})",
-                    f"$.questions[{index}].applied_to[{pointer_index}]",
+                    where,
                 )
+                continue
+            if len(json_pointer.segments(pointer)) <= 1 and isinstance(target, (dict, list)):
+                out.rule(
+                    "LEDGER-APPLIED-CONTAINER",
+                    f"{question.get('id')} claims its answer landed at {pointer or 'the whole packet'}, which is "
+                    "a whole section; name the field or the entry the answer changed",
+                    where,
+                )
+
+
+def validate_resolved_packet(ledger: dict[str, Any], packet: dict[str, Any], out: Findings) -> None:
+    """RESOLVED means every answer reached the packet, so the packet gate is run on it: an answered
+    question whose rule still fails there did not, whatever its pointers say. An error a waived or
+    deferred question on the same rule accounts for is left to that question. Warnings are not
+    counted (decision S8a-2): the packet gate passes with them, and a passing review must face each
+    one (REVIEW-WARNING-UNADDRESSED)."""
+    questions = [q for q in validate_pir.sequence(ledger.get("questions")) if isinstance(q, dict)]
+    if ledger.get("status") != "RESOLVED" or not questions:
+        return
+    findings = validate_pir.validate_packet(
+        packet,
+        validate_pir.load_schema(),
+        validate_pir.blame_patterns(),
+        validate_pir.vague_action_patterns(),
+    )
+    fired = Counter(finding.rule for finding in findings.errors)
+    excused = Counter(
+        rule
+        for q in questions
+        if q.get("status") in ("deferred", "waived") and isinstance(rule := q.get("rule"), str)
+    )
+    for index, question in enumerate(ledger.get("questions") or []):
+        if not isinstance(question, dict) or question.get("status") != "answered":
+            continue
+        rule = question.get("rule")
+        if isinstance(rule, str) and fired[rule] > excused[rule]:
+            out.rule(
+                "LEDGER-RESOLVED-STILL-FAILING",
+                f"{question.get('id')} is answered and the ledger RESOLVED, but the packet still fails {rule} "
+                f"({fired[rule]} error(s)); apply the answer to the packet, or record the question as "
+                "deferred or waived",
+                f"$.questions[{index}]",
+            )
+
+
+def validate_answer_dates(ledger: dict[str, Any], packet: dict[str, Any], out: Findings) -> None:
+    """No answer is given before the incident began."""
+    timestamps = validate_pir.mapping(validate_pir.mapping(packet.get("document_control")).get("timestamps"))
+    impact_start = validate_pir.parse_timestamp(timestamps.get("impact_start"))
+    if impact_start is None:
+        return  # the packet gate reports a missing or malformed impact start
+    for index, question in enumerate(ledger.get("questions") or []):
+        if not isinstance(question, dict) or not isinstance(question.get("answered_at"), str):
+            continue
+        answered_at = parse_ledger_date(question["answered_at"])
+        if answered_at is not None and before(answered_at, impact_start):
+            out.rule(
+                "LEDGER-DATE-INVALID",
+                f"{question.get('id')} was answered at {question['answered_at']!r}, before the incident began "
+                f"({timestamps['impact_start']}); when was it, really?",
+                f"$.questions[{index}].answered_at",
+            )
+
+
+def validate_blame(ledger: dict[str, Any], out: Findings) -> None:
+    """What people said is held to the PIR's own standard: an answer that names a person's failing has
+    to be restated as the process gap before it reaches a blameless packet."""
+    patterns = validate_pir.blame_patterns()
+    for path, text in ledger_prose(ledger):
+        terms = validate_pir.blame_terms_in(text, patterns)
+        if terms:
+            out.rule(
+                "LEDGER-BLAME-LANGUAGE",
+                f"'{terms[0]}' makes this about a person; record the process, design or tooling gap instead",
+                path,
+            )
 
 
 def validate_ledger(ledger: dict[str, Any], schema: dict[str, Any], repo_root: Path = REPO_ROOT) -> Findings:
@@ -507,11 +680,18 @@ def validate_ledger(ledger: dict[str, Any], schema: dict[str, Any], repo_root: P
     validate_questions(ledger, out)
     validate_dates(ledger, schema, out)
     validate_counts_and_status(ledger, out)
+    validate_blame(ledger, out)
     packet_path, interview_path = validate_references(ledger, repo_root, out)
     if interview_path is not None:
-        validate_against_interview(ledger, interview_path, out)
+        asked = validate_against_interview(ledger, interview_path, out)
+        if asked is not None:
+            validate_applied_sections(ledger, asked, out)
     if packet_path is not None:
-        validate_applied_to(ledger, packet_path, out)
+        packet = load_packet(packet_path, out)
+        if packet is not None:
+            validate_applied_to(ledger, packet, out)
+            validate_answer_dates(ledger, packet, out)
+            validate_resolved_packet(ledger, packet, out)
     return out
 
 
@@ -527,20 +707,24 @@ def validate_path(path: Path, schema: dict[str, Any], repo_root: Path) -> int:
         print(f"ERROR {path} cannot be opened, so nothing was validated: {exc}", file=sys.stderr)
         return 2
     except (ValueError, yaml.YAMLError) as exc:
-        print(f"FAIL {path}\n  - LEDGER-SCHEMA: ledger could not be read: {exc}", file=sys.stderr)
+        print(f"FAIL {path}\n  - LEDGER-SCHEMA: ledger could not be read: {exc}")
         return 1
-    findings = validate_ledger(ledger, schema, repo_root)
+    try:
+        findings = validate_ledger(ledger, schema, repo_root)
+    except Exception as exc:  # the CLI's boundary: one ledger's fault must not hide the others
+        validate_pir.validator_fault(path, exc)
+        return 2
     verdict = "FAIL" if findings.errors else "PASS"
     suffix = (
         f" ({len(findings.external)} external reference(s) not resolved here)" if findings.external else ""
     )
-    print(f"{verdict} {path}{suffix}", file=sys.stderr)
+    print(f"{verdict} {path}{suffix}")
     for finding in findings.errors:
-        print(f"  - {finding.render()}", file=sys.stderr)
+        print(f"  - {finding.render()}")
     for finding in findings.warnings:
-        print(f"  - warning {finding.render()}", file=sys.stderr)
+        print(f"  - warning {finding.render()}")
     for reference in findings.external:
-        print(f"  external: {reference}", file=sys.stderr)
+        print(f"  external: {reference}")
     return 1 if findings.errors else 0
 
 

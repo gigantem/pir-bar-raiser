@@ -59,6 +59,8 @@ jobs:
 
       - name: Good examples validate
         shell: bash
+        env:
+          ASSESSOR_TRIGGER_SOURCE: ci
         run: |
           shopt -s nullglob
           files=()
@@ -96,6 +98,8 @@ jobs:
 
       - name: Review examples validate
         shell: bash
+        env:
+          ASSESSOR_TRIGGER_SOURCE: ci
         run: |
           shopt -s nullglob
           files=(examples/reviews/good/*.json)
@@ -153,6 +157,8 @@ jobs:
 
       - name: Real PIR packets validate
         shell: bash
+        env:
+          ASSESSOR_TRIGGER_SOURCE: ci
         run: |
           shopt -s nullglob
           files=(pirs/*.yaml pirs/*.yml pirs/*.json)

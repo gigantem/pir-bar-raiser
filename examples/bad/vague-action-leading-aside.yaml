@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "A vague verb behind a leading parenthetical still opens the action item."
+base: examples/good/order-capture-pool-exhaustion.yaml
+expect: [PIR-AI-VAGUE]
+expect_exactly: true
+mutations:
+  - {op: replace, path: /action_items/0/statement, value: "(Owner to confirm scope) Investigate the connection pool sizing."}

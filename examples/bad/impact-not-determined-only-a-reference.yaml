@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "A 'not determined' count whose reason is only a pointer to an open question: 'see Q-001' is 'see above' with an id."
+base: examples/good/order-capture-pool-exhaustion.yaml
+expect: [PIR-IMPACT-QUANTIFIED]
+expect_exactly: true
+mutations:
+  - {op: replace, path: /customer_impact/how_many, value: "not determined: see Q-001"}

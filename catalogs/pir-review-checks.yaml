@@ -1,0 +1,279 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+#
+# What "met" means for each kind of packet item a reviewer records a judgement on, with worked
+# examples of items that meet it and items that do not. The gate proves presence, shape,
+# consistency and vocabulary; the judgements it does not make (is this action specific, does this
+# evidence cite anything, is this figure a count, is this owner accountable, is this answer an
+# answer, was this stage held, does this lesson follow from its cause, is this cause about a
+# process rather than a person) are recorded one per item in a review's `checks`. The scaffold
+# (tools/render_pir_review_scaffold.py) renders one entry per item with its kind; the reviewer
+# judges each by the entry of that kind here and records the verdict with its basis;
+# tools/validate_pir_review.py holds the set to the packet's items and the verdicts to the
+# findings. tools/validate_catalogs.py holds this file's kinds to the validator's and the review
+# schema's. The examples are fictional, drawn from the worked example and from packets written
+# to pass the gate without saying anything.
+version: 0.1
+checks:
+  - kind: summary
+    title: The summary
+    where: "`summary`"
+    met_means: >-
+      A reader with no context understands it in a minute. It names the service as the body
+      names it, the customer-facing metric that moved and by how much, the date and time, the
+      sequence, and the impact in numbers. Its figures are counts, rates or durations: an error
+      class ("5xx") or a label that happens to contain a digit ("tier 1") is not a figure. It was
+      written last and carries no fact the body does not.
+    examples_met:
+      - text: >-
+          Order Capture API experienced an 11% HTTP 5xx error rate on order submissions from
+          09:12 to 10:26 AEST on 3 September 2026. Change CHG-88213, deployed at 09:04, raised the
+          service's downstream concurrency limit from 50 to 200 without raising the database
+          connection pool. Approximately 4,200 order submissions from around 3,100 customers
+          failed during the window and 612 queued orders were delivered up to 40 minutes late.
+        why: The service, the metric with its rate, the window with its date, the sequence and the counted impact are all there, and each figure is in the body.
+    examples_not_met:
+      - text: >-
+          Order Capture API experienced HTTP 5xx errors on order submissions on 3 September 2026
+          after a configuration change exhausted the database connection pool; customers could not
+          submit orders until the change was rolled back.
+        why: "'5xx' is an error class, not a measure; how much the metric moved and how many customers were affected are missing."
+      - text: >-
+          Order Capture API experienced elevated errors on order submissions on 3 September 2026
+          after a tier 1 configuration change exhausted the database connection pool.
+        why: "'tier 1' contains a digit but counts nothing; the summary has no measure of the failure or the impact."
+      - text: >-
+          The API experienced an 11% error rate on 3 September 2026 after a configuration change
+          exhausted the database connection pool.
+        why: "'The API' is not the service the body names; a reader with no context cannot tell which system failed."
+      - text: >-
+          Customers could not place orders for a while after a configuration change went out. The
+          change was rolled back and the service recovered, and the team will look at alerting and
+          dashboards as well as the change process so that this cannot happen again.
+        why: No service, no figure, no date; "will look at" promises a look, not a change.
+  - kind: customer_impact
+    title: Customer impact
+    where: "`customer_impact`"
+    met_means: >-
+      Counted honestly, in the customer's terms. Who was affected and what they saw; how many,
+      as a count, with how it was counted (the query, log or ticket system); for how long; the
+      business effect; the commitments touched; who was contacted; what was not affected; and
+      data integrity stated. A figure counts customers or orders, not channels or tiers. A value
+      "not determined:" carries the reason the count could not be made, in its own words, never a
+      single word or a cross-reference.
+    examples_met:
+      - text: >-
+          how_many: 4,180 failed submissions from 3,090 distinct customer IDs between 09:12 and
+          10:26, about 11% of submissions in the window. how_counted: Log query PIR-0412-failed
+          over the gateway access logs, de-duplicated by customer ID.
+        why: A count, its method and its source; a reader could repeat the query.
+    examples_not_met:
+      - text: "how_many: All customers on the 2 web channels; a count was not produced."
+        why: The digit counts channels, not customers; the impact is not counted.
+      - text: "how_many: not determined: later"
+        why: "'later' is not a reason the count could not be made."
+      - text: "how_many: not determined: no data"
+        why: Two words that say nothing about which data was looked for or why none exists.
+      - text: "how_counted: Not counted."
+        why: The method field says there was no method, so the count above it rests on nothing.
+      - text: "how_many: Some customers; the exact number is still being worked out. business_metrics: Not yet assessed."
+        why: Neither the count nor the business effect is stated, so the summary's impact and the SLO consumption cannot be.
+  - kind: missed_area
+    title: A missed area of the response
+    where: "`response_analysis.missed[]`"
+    met_means: >-
+      The gap says what was missing or slow and where (the alert, the dashboard, the runbook, the
+      change classification), and the effect says what it cost in the incident's own terms:
+      minutes of the timeline, customers, orders. A reader can see which timing a corrective
+      action would shorten.
+    examples_met:
+      - text: >-
+          gap: Pool saturation is not on the service dashboard; it was found by an ad-hoc query
+          after the first hypothesis was rejected. effect: Around 25 of the 44 minutes of time to
+          know.
+        why: Names the missing signal and where it should have been, and counts the minutes it cost.
+    examples_not_met:
+      - text: "gap: No gap found. effect: No effect at all."
+        why: A missed area that reports nothing missed is not one; leave it out or say what was missed and what it cost.
+  - kind: five_whys_chain
+    title: A Five Whys chain
+    where: "`five_whys[]`"
+    met_means: >-
+      Each "because" is supported by the evidence it cites, which names an artifact a reader
+      could open (a figure, a diff, a record, a policy section), never "no evidence", "not
+      recorded", "to be added" or "unavailable". The chain reaches a process, design or tooling
+      cause that would hold regardless of who was on shift; a chain that stops at "the change was
+      made" or "the alert was de-tuned" has not asked why that was possible. No why and no root
+      cause is about a person: not by name, not by role, not through what someone chose, omitted,
+      elected or should have done, and not as "engineer error".
+    examples_met:
+      - text: >-
+          Why was it not load-tested? Because our change policy classes configuration-only
+          changes as low risk and exempts them from pre-production load testing and canary
+          release (evidence: change policy section 4.2). Root cause: Change policy treats
+          capacity-affecting configuration as low risk, so such changes reach production without
+          load testing or a canary.
+        why: The last why reaches the policy, the evidence names the clause, and the cause holds whoever makes the next change.
+    examples_not_met:
+      - text: "evidence: no evidence / not recorded / to be added / placeholder / unavailable"
+        why: Each says in other words that nothing is cited; the because above it is an assertion.
+      - text: "root_cause: The concurrency setting was raised without raising the connection pool."
+        why: Describes the change, not what allowed it; the lesson would be "be more careful", which holds for nobody on the next shift.
+      - text: "root_cause: The engineer on shift deployed the change without a load test."
+        why: About a person through a role and a post-modifier; the gap that let the change ship untested is not named.
+      - text: "root_cause: The engineer elected to skip the load test and opted to deploy directly."
+        why: About a person's choice; the process that offered the choice is the cause.
+      - text: "root_cause: The engineer omitted the load test and introduced the change directly."
+        why: "'Omitted' and 'introduced' are 'skipped' and 'deployed' in other words; still what a person did."
+      - text: "root_cause: The engineer, under time pressure, deployed the change without a load test."
+        why: A clause between the person and the verb does not change who the sentence is about.
+      - text: "root_cause: The engineer on call deployed the change without a load test."
+        why: "'On call', with or without a hyphen, is a role; the gap that let an on-call deploy ship untested is the cause."
+      - text: "root_cause: Engineer error: the change was deployed without a load test."
+        why: "'Engineer error' is 'human error' with a different noun; a cause that names a class of person names no process."
+      - text: "root_cause: I deployed the change without a load test."
+        why: First person is still a person; the chain stops at who, not why.
+      - text: "root_cause: The senior backend platform engineer deployed the change without a load test."
+        why: A role with three words in front of it is still a role; the cause is about who did it.
+  - kind: lesson
+    title: A lesson learned
+    where: "`lessons[]`"
+    met_means: >-
+      First person plural, honest and ours: it says what the organisation believed and why that
+      was wrong, about a process or a tool, with nothing softened. It traces to the root cause it
+      cites and claims no more than that chain supports. It names no person and describes nobody's
+      lapse.
+    examples_met:
+      - text: >-
+          We treated a change that quadrupled concurrency as low risk because it did not touch
+          code. Capacity parameters are as risky as code and we should test and canary them the
+          same way. (root_cause: RC-A, whose chain ends at the change policy)
+        why: A belief, why it was wrong, and a chain that reaches the policy the lesson is about.
+    examples_not_met:
+      - text: "We learned that this should not happen again and we will make sure it does not."
+        why: True of any incident; it names no belief, no process and nothing its cause showed.
+      - text: >-
+          This was an individual lapse in judgement and a personal failing; the engineer dropped
+          the ball and was not paying attention to the runbook.
+        why: Blame by rewording; the lexicon's words are absent and the lesson is still about a person.
+      - text: >-
+          The engineer should have run the load test and ought to have asked the DBA before
+          deploying the change to production.
+        why: What someone should have done is not what the organisation learned; the gap that made the test optional is.
+      - text: >-
+          We treated a change that quadrupled concurrency as low risk because it did not touch
+          code. (root_cause: RC-A, whose chain ends at "the concurrency setting was raised without
+          raising the connection pool")
+        why: The lesson is about the change-risk classification, which the chain it cites never reaches.
+  - kind: corrective_action
+    title: A corrective action
+    where: "`corrective_actions[]`"
+    met_means: >-
+      A high-level solution to the gap its lesson names: it would prevent recurrence or halve
+      time to detect, know or remediate, it is scoped to the gap (which may be another team's
+      system), and it says what will be different, not that "the issues" will be fixed.
+    examples_met:
+      - text: >-
+          Alert on the order-submit success SLO using multi-window burn rate, so a real 11%
+          failure pages within 2 minutes without adding noise. (addresses LL-2; improves ttd)
+        why: Names the change, the timing it halves and the lesson it answers.
+    examples_not_met:
+      - text: "Fix the issues identified above. (addresses LL-1, LL-2, LL-3)"
+        why: Names no change; any PIR could carry it, and three lessons share one sentence.
+  - kind: action_item
+    title: An action item
+    where: "`action_items[]`"
+    met_means: >-
+      A task someone can do and someone else can verify as done. It names the concrete output
+      (a stage in a pipeline, an alert with its windows, an amended policy clause), not an
+      activity: an investigation, a review, an analysis, a discussion or a deep dive, however
+      the sentence is built around it ("Conduct a review of", "An investigation into", "Further
+      analysis of", "Begin investigating", "Ask someone to investigate"), and not "improve" or
+      "ensure", which have no done state. Its owner is a person or team who agreed (a role a
+      named person holds counts when owner_agreed is true), never "to be named", "not yet
+      assigned", a bare role nobody has agreed to, or junk. Its due date is reasonable for the
+      work, and prevents_recurrence names the mechanism rather than restating the question. A
+      done item that does nothing ("No further action") does not stand in for a cancelled one.
+    examples_met:
+      - text: >-
+          Amend the change-risk classification in the change policy so that any change to
+          concurrency, pool, queue or rate-limit parameters is classed performance-impacting.
+          Owner: Change Management practice lead (agreed). Due 2026-10-10. Prevents recurrence:
+          routes capacity changes to load test and canary, so the untested interaction cannot
+          reach production unexercised.
+        why: A clause to amend, a role a named person holds and agreed to, a date, and the mechanism.
+    examples_not_met:
+      - text: "An investigation into the pool sizing and concurrency interaction."
+        why: The activity "investigate" as a noun; nothing is done when it is done.
+      - text: "A review of the alert thresholds on the order-submit path."
+        why: The activity "review" as a noun; a review of thresholds leaves the thresholds as they are.
+      - text: "Conduct a review of the change policy for configuration changes."
+        why: A light verb in front of the same activity; a review has no done state.
+      - text: "Perform an analysis of the connection pool sizing across services."
+        why: "'Perform' is a light verb and 'analysis' an activity; the sizing rule that comes out of it is the item."
+      - text: "Carry out an investigation of the alert latency and record findings."
+        why: "'Carry out' plus 'investigation' is 'investigate'; recording findings is not changing the alert."
+      - text: "Further analysis of the pool exhaustion and the alerting gap."
+        why: An adverb and a nominalisation; what will exist afterwards is not said.
+      - text: "Hold a discussion with the platform team about the pool limits."
+        why: A meeting is not a change.
+      - text: "Deep dive into the alerting configuration for the order-submit path."
+        why: Another name for an investigation.
+      - text: "Improve the alerting on the order-submit path."
+        why: "'Improve' has no done state; which alert, with which windows, paging whom?"
+      - text: "Ensure the pool size is kept in step with concurrency."
+        why: "'Ensure' names an outcome and no task; the policy clause or the pipeline check that ensures it is the item."
+      - text: "Ask E. Model to investigate the pool sizing and report back."
+        why: Delegates an investigation; the person asked is not the owner and the output is a report, not a change.
+      - text: "Begin investigating the pool sizing interaction with concurrency."
+        why: Starting an activity is not finishing one.
+      - text: "owner: To be named / Not yet assigned / No owner / No-one / Vacant / Undecided / Will be assigned at GO review"
+        why: Each names nobody in other words than "TBD"; nobody has agreed to do it.
+      - text: "owner: Senior engineer / The on-call engineer that day / Engineer (name withheld) / Product Owner - Digital / SRE / DBA / Tech lead / Product manager / Architect"
+        why: A role nobody holds by name and nobody agreed to; "Order Capture product owner (A. Example)" with owner_agreed true is accountable, "SRE" is not.
+      - text: "owner: xxx / asdf / AI-1"
+        why: Junk, or another item's id, in the owner field.
+      - text: "prevents_recurrence: It prevents recurrence. / Not applicable. / See CA-2."
+        why: Restates the question, declines it, or points elsewhere; the mechanism is not named.
+      - text: >-
+          AI-1 and AI-2 cancelled; AI-8: "No further action: the rollback is the permanent fix for
+          this change." Owner Platform team, done.
+        why: A done item that changes nothing covers the corrective action on paper while its real tasks were cancelled.
+  - kind: review_stage
+    title: A review stage
+    where: "`review.stages[]`"
+    met_means: >-
+      The stage was held: the reviewer is the forum or team that held it, the date is when, and
+      the outcome says what the review decided and what changed in the packet as a result. A
+      stage recorded as not yet held, scheduled or pending is not a stage, and a published PIR
+      records every stage it claims as held.
+    examples_met:
+      - text: >-
+          team, Order Capture engineering team, 2026-09-08: Asked for the de-duplicated customer
+          count (added to customer impact) and for RC-C to go one why deeper (added why 4 and
+          revised the root cause).
+        why: Who, when, and what the review changed.
+    examples_not_met:
+      - text: "go, GO, Digital Channels, 2026-09-12: Not yet held; scheduled for next week. (status: published; Q-001 answered 'About 600 via the retail channel.')"
+        why: A GO review that has not happened is recorded as if it had; the PIR is published past a stage it never passed, however complete the rest looks.
+  - kind: open_question
+    title: An open question
+    where: "`review.open_questions[]`"
+    met_means: >-
+      A question someone must answer, owned by a person or team, with a due date. Before
+      publication it may stand open. Once the PIR is published its answer answers it, in words a
+      reader can act on and with its basis ("No: the reconciliation at 11:05 found 0 duplicates"),
+      never a deferral, a one-character token or "unanswered" in other words.
+    examples_met:
+      - text: >-
+          Q-001: How many of the 1,900 non-re-attempted orders were eventually placed through
+          another channel? Owner: Order Capture product owner (A. Example). Due 2026-09-19.
+          Answer: null (status: in_go_review)
+        why: A real question with an accountable owner and a date, open before publication.
+    examples_not_met:
+      - text: "answer: Deferred to the next PIR (status: published)"
+        why: A deferral is not an answer; the PIR is published with the question unanswered.
+      - text: "answer: Still open / Unanswered / Not yet (status: published)"
+        why: "'Unanswered' in three spellings; each says the question is open while the status says the PIR is done."
+      - text: "answer: x (status: published)"
+        why: A token that answers nothing.

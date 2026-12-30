@@ -22,8 +22,13 @@ Three contracts, each enforced here rather than asserted in prose:
    asked.
 5. **Principles** (catalogs/pir-principles.yaml, the rendered template's Appendix B): a preamble
    and titled, non-empty sections with unique ids.
+6. **Review checks** (catalogs/pir-review-checks.yaml): one entry per kind of packet item the
+   review scaffold renders a judgement for, exactly the validator's kinds and the review schema's,
+   each saying what "met" means with worked examples that meet it and examples that do not. A
+   kind without an entry has no standard to judge by; an entry for a kind the scaffold never
+   renders is guidance for nothing.
 
-Exit 0 when all five hold; 1 otherwise, naming each defect.
+Exit 0 when all six hold; 1 otherwise, naming each defect.
 """
 
 from __future__ import annotations
@@ -38,12 +43,17 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import validate_pir
+import validate_pir_review
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SECTIONS_PATH = REPO_ROOT / "catalogs" / "pir-section-expectations.yaml"
 RULE_QUESTIONS_PATH = REPO_ROOT / "catalogs" / "pir-rule-questions.yaml"
+REVIEW_CHECKS_PATH = REPO_ROOT / "catalogs" / "pir-review-checks.yaml"
 SCHEMA_PATH = REPO_ROOT / "schemas" / "pir-packet.schema.json"
+REVIEW_SCHEMA_PATH = REPO_ROOT / "schemas" / "pir-review.schema.json"
 QUESTION_FIELDS = ("ask", "answer_shape", "applies_to")
+CHECK_FIELDS = ("kind", "title", "where", "met_means", "examples_met", "examples_not_met")
+EXAMPLE_FIELDS = ("text", "why")
 
 SECTION_FIELDS = (
     "id",
@@ -216,9 +226,60 @@ def check_principles() -> list[str]:
     return problems
 
 
+def check_review_checks() -> list[str]:
+    """One catalog entry per item kind the review scaffold renders, each with worked examples."""
+    problems: list[str] = []
+    name = REVIEW_CHECKS_PATH.name
+    data = yaml.safe_load(REVIEW_CHECKS_PATH.read_text(encoding="utf-8"))
+    checks = data.get("checks") if isinstance(data, dict) else None
+    if not isinstance(checks, list) or not checks:
+        return [f"{name}: no checks"]
+    kinds: list[str] = []
+    for index, entry in enumerate(checks):
+        if not isinstance(entry, dict):
+            problems.append(f"{name}: checks[{index}] is not a mapping")
+            continue
+        kind = str(entry.get("kind"))
+        if kind in kinds:
+            problems.append(f"{name}: kind {kind} is listed twice")
+        kinds.append(kind)
+        for field in CHECK_FIELDS:
+            if field not in entry:
+                problems.append(f"{name}: {kind} is missing '{field}'")
+        for field in ("title", "where", "met_means"):
+            if field in entry and (not isinstance(entry[field], str) or not entry[field].strip()):
+                problems.append(f"{name}: {kind} has an empty '{field}'")
+        for field in ("examples_met", "examples_not_met"):
+            examples = entry.get(field)
+            if not isinstance(examples, list) or not examples:
+                problems.append(f"{name}: {kind} has no '{field}'")
+                continue
+            for position, example in enumerate(examples):
+                if not isinstance(example, dict) or any(
+                    not isinstance(example.get(key), str) or not example[key].strip()
+                    for key in EXAMPLE_FIELDS
+                ):
+                    problems.append(f"{name}: {kind} {field}[{position}] needs 'text' and 'why'")
+    expected = set(validate_pir_review.ITEM_KINDS)
+    for kind in sorted(set(kinds) - expected):
+        problems.append(f"{name}: kind {kind} is one the review scaffold never renders")
+    for kind in sorted(expected - set(kinds)):
+        problems.append(
+            f"{name}: the scaffold renders a {kind} judgement but the catalog says nothing about it"
+        )
+    schema = json.loads(REVIEW_SCHEMA_PATH.read_text(encoding="utf-8"))
+    enum = schema.get("$defs", {}).get("check", {}).get("properties", {}).get("kind", {}).get("enum")
+    if not isinstance(enum, list) or set(enum) != expected:
+        problems.append(
+            f"{REVIEW_SCHEMA_PATH.name}: $defs.check.properties.kind.enum is {enum}, not the scaffold's kinds "
+            f"{sorted(expected)}"
+        )
+    return problems
+
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Check that the lexicons, the section catalog, the rule questions and the principles agree with the schema and the validators. Takes no arguments."
+        description="Check that the lexicons, the section catalog, the rule questions, the principles and the review checks agree with the schemas and the validators. Takes no arguments."
     )
     return parser.parse_args(argv)
 
@@ -231,14 +292,15 @@ def main(argv: list[str] | None = None) -> int:
     problems += check_sections()
     problems += check_rule_questions()
     problems += check_principles()
+    problems += check_review_checks()
     if problems:
         print(f"FAIL: {len(problems)} catalog defect(s):")
         for problem in problems:
             print(f"  - {problem}")
         return 1
     print(
-        f"PASS: lexicons, section catalog, rule questions and principles agree with the schema and all "
-        f"{len(validate_pir.RULES)} validator rules"
+        f"PASS: lexicons, section catalog, rule questions, principles and review checks agree with the schemas, "
+        f"all {len(validate_pir.RULES)} validator rules and the {len(validate_pir_review.ITEM_KINDS)} item kinds"
     )
     return 0
 

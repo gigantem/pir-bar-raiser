@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "AI-6 judged met while FIND-001 blocks on it: a met item cannot block. The counts and status follow the blocker, so only the contradiction is new."
+kind: review
+base: examples/reviews/good/order-capture-go-review.json
+expect: [REVIEW-CHECK-CONTRADICTED]
+mutations:
+  - {op: replace, path: /checks/AI-6/verdict, value: met}
+  - {op: replace, path: /checks/AI-6/basis, value: "Regenerate 14 dashboards and confirm each shows its pools; Observability COE with each team, agreed, due 2026-11-07."}
+  - {op: replace, path: /findings/0/severity, value: blocker}
+  - {op: replace, path: /status, value: FAIL}
+  - {op: replace, path: /blocker_count, value: 1}
+  - {op: replace, path: /non_blocker_count, value: 1}

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "An answer applied to a whole section rather than the field it changed: the pointer resolves, but says nothing about where the answer went."
+kind: ledger
+base: examples/ledgers/good/order-capture-draft-L01-resolved.yaml
+expect_warnings: [LEDGER-APPLIED-CONTAINER]
+mutations:
+  - {op: replace, path: /questions/0/applied_to, value: ["/key_timings"]}

@@ -50,7 +50,14 @@ PIR source                packet              gap report           interview    
 5. **Review.** The reviewer persona produces findings against the findings schema. A blocker
    is a FAIL. The deck's reviewer checklist is the review focus, and the artifact records the
    walk: a coverage judgement for every template section, so a review with no findings still
-   says what was checked. A passing review names the packet bytes it reviewed (their digest);
+   says what was checked, and one recorded judgement per packet item (each chain, lesson,
+   corrective action, action item, missed area, review stage and open question, the summary and
+   the customer impact), `met` or `not_met` with its basis, judged by what the review checks
+   catalog says "met" means for that kind of item. The wording judgements the gate does not make
+   with word lists (is this action specific, this owner accountable, this evidence a source, this
+   figure a count, this answer an answer) are made here, one per item, where a signer can read
+   them; the validator holds the set to the packet's items and each verdict to the findings. A
+   passing review names the packet bytes it reviewed (their digest);
    when those bytes change, or were never observed, or live in another repository, a PASS is an
    error and the packet is reviewed again. A FAIL on changed bytes stands as history.
 6. **Render.** The finished packet is rendered into the template. The template's
@@ -70,8 +77,10 @@ The schema enforces structure and the validator enforces meaning. The semantic r
   *Detected* is the first signal of any kind, including a customer or staff report that beat
   the alert, so time to detect measures how long impact was invisible.
   Declared key timings, when present, agree with the derived ones to within a minute, so a
-  value rounded either way from the exact span passes. A lifecycle whose instants are all the
-  same is an error: every timing would be 0 and no time rule could see the incident. Draft and
+  value rounded either way from the exact span passes. A lifecycle that lasts under a minute,
+  impact start to resolution, is an error: every timing would be 0 and no time rule could see the
+  incident. Three or more timings of 0 minutes are a warning, because a near miss (no customer
+  impact, resolved later) is legitimate and says so in the customer impact. Draft and
   publish due dates may not be before mitigation (an error) and are checked against the deck's
   2–3 day and 1–2 week guidance (warnings).
 - **Summary.** Names the primary service, carries at least one figure, says when, and is long
@@ -84,10 +93,16 @@ The schema enforces structure and the validator enforces meaning. The semantic r
 - **Metrics.** At least one figure, at least one with a normal baseline and annotations, as the
   figures declare them (`baseline_compared`, `annotated`): the validator reads the flags and
   cannot see the graph, so whether the graph shows the failure is the reviewer's question.
-  Averages in the metric summary are a warning (the deck: avoid averages).
+  A figure may carry an optional repository-relative `.png` `image_path`; when present,
+  `tools/render_pir_docx.py` validates containment under `--repo-root` (defaulting to the packet's
+  directory), byte and dimension bounds, and PNG chunk framing/CRC32 integrity, then embeds the
+  chart in `.docx` output (or links it in `.md` output).
+  Averages in the metric summary ("average", "averaged", "averaging", "mean") are a warning (the
+  deck: avoid averages).
 - **Customer impact.** The count carries a figure (not an id) or says "not determined:" and a
-  reason that is not a placeholder; the counting method, what was not affected, and data
-  integrity are stated.
+  reason that is not a placeholder and not only a reference ("see Q-001" reads as "see above");
+  the duration carries a figure too, so an id, a date or a window of times alone is not one; the
+  counting method, what was not affected, and data integrity are stated.
 - **Response analysis.** Detection, diagnosis and remediation are each addressed; at least one
   channel of inquiry; every channel has a Five Whys chain and vice versa.
 - **Five Whys.** Chains of kind failure, detection and resolution are required (prior-actions
@@ -101,19 +116,31 @@ The schema enforces structure and the validator enforces meaning. The semantic r
   item, and every reference resolves. No corrective action set whose declared `improves` tags
   name none of TTD, TTK or TTR passes without a warning; the tags are not a measured effect. Action items are not vague: no lexicon verb or its noun form
   opens the statement or a clause of its first sentence, even behind a subject and a modal
-  ("We will investigate"); naming the output the verb's remediation asks for ("Monitor ... with
-  a new alert at 80%") makes it a warning for a person to confirm rather than a block. They have
+  ("We will investigate") or a leading parenthetical; naming the output the verb's remediation
+  asks for in the same sentence ("Monitor ... with a new alert at 80%") makes it a warning for a
+  person to confirm rather than a block, and keywords in another sentence do not. A lexicon verb
+  that opens a later sentence ("Agreed at the GO review. Investigate ...") is a warning. They have
   a non-generic owner who has agreed, a due date after the incident and within a year of it (a
   programme is split into milestones), and a stated recurrence effect. A cancelled action item
   does not count towards its corrective action.
 - **Review.** `published` requires team and GO review outcomes recorded and no unanswered
-  review question.
+  review question. No review stage is dated before the incident was mitigated (an error), and the
+  stages run in order: a GO review dated before the team review, or an executive GO before the
+  GO, is a warning.
 - **Everywhere.** Blame language (lexicon) is a blocker in any prose field, matched after
-  Unicode folding, invisible-character and lookalike removal, and separator collapsing. Owners
-  name a person or team, never a placeholder, a left-in `HUMAN_CONFIRM` or a bare role. Every
+  Unicode folding (compatibility decomposition with combining marks dropped), invisible-character
+  and lookalike removal, and separator collapsing (a slash, or a full stop before a lower-case letter, between two words counts).
+  The placeholder, owner, role and evidence lists read the same folded text. Accents are dropped
+  only on Latin, Greek and Cyrillic letters, and lookalikes are read as Latin only inside a word
+  that also holds a Latin letter. Owners
+  name a person or team, never a placeholder, a left-in `HUMAN_CONFIRM`, a bare role or a tool
+  ("ChatGPT", "the assistant"). No field carries placeholder text (`TBD` and its kin, `??`, "to be
+  determined", a `HUMAN_CONFIRM` or `ASSESSOR_JUDGEMENT_REQUIRED` left in); the fields the owner,
+  evidence and open-question rules judge are left to them, so each gap is asked about once. Every
   date and timestamp is a real one; a date-shaped value the calendar rejects (hour 25, 30
   February) is an error, because every time rule depends on it. Evidence and effect fields cite
-  something.
+  something. Two ids in one list that differ only by leading zeros (`AI-01` beside `AI-1`) are a
+  warning, because a reference to either is ambiguous.
 
 ## 4. What is deliberately not mechanical
 

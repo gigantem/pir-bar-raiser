@@ -9,6 +9,7 @@ longer matches its YAML, an artifact its own validator rejects.
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -89,8 +90,19 @@ def assessed(tmp_path: Path) -> Path:
     shutil.copy(INTERVIEW_MD, tmp_path / "interviews" / "order-capture" / "20260905T090000Z-I01.md")
     (tmp_path / "clarifications" / "order-capture").mkdir()
     shutil.copy(LEDGER, tmp_path / "clarifications" / "order-capture" / "20260907T090000Z-L01.yaml")
+    # A review filed under reviews/<stem>/ reviews pirs/<stem>.yaml: the go review's packet, byte for
+    # byte, so its recorded revision still matches.
+    (tmp_path / "pirs").mkdir()
+    shutil.copy(
+        REPO_ROOT / "examples/good/order-capture-pool-exhaustion.yaml",
+        tmp_path / "pirs" / "order-capture.yaml",
+    )
+    review = json.loads(REVIEW.read_text(encoding="utf-8"))
+    review["subject"]["path"] = "pirs/order-capture.yaml"
     (tmp_path / "reviews" / "order-capture").mkdir()
-    shutil.copy(REVIEW, tmp_path / "reviews" / "order-capture" / "20260912T090000Z-pir-reviewer.json")
+    (tmp_path / "reviews" / "order-capture" / "20260912T090000Z-pir-reviewer.json").write_text(
+        json.dumps(review, indent=2) + "\n", encoding="utf-8"
+    )
     return tmp_path
 
 

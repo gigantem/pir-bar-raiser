@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "LL-1 judged as an action item: the wrong catalog entry was applied, so the verdict rests on the wrong standard."
+kind: review
+base: examples/reviews/good/order-capture-go-review.json
+expect: [REVIEW-CHECK-UNKNOWN]
+mutations:
+  - {op: replace, path: /checks/LL-1/kind, value: action_item}

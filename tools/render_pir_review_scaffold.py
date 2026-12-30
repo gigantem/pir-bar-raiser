@@ -8,10 +8,13 @@ tool must never emit something that could be mistaken for a review. This one emi
 the subject block (path, packet id, sha256 digest), the gate's own verdict (`gate_evidence`,
 from a fresh run of tools/validate_pir.py), and the ledgers found for the packet, all facts the
 free gate computes. Every field that is a judgement (`status`, `summary`, the three counts,
-`findings`, and each template section's entry in `coverage`) is the sentinel string
-ASSESSOR_JUDGEMENT_REQUIRED, deliberately a string even where the schema wants an integer or an
-array. There is no code path here that emits
-`status: PASS` or `blocker_count: 0`.
+`findings`, each template section's entry in `coverage`, and the verdict and basis of each packet
+item's entry in `checks`) is the sentinel string ASSESSOR_JUDGEMENT_REQUIRED, deliberately a string
+even where the schema wants an integer, an array or an enumerated verdict. The `checks` keys are the
+packet's items (tools/validate_pir_review.py derives them: the summary, the customer impact, each
+missed area, chain, lesson, corrective action, action item, review stage and open question), each
+with its kind so the reviewer knows which catalog entry to judge it by. There is no code path here
+that emits `status: PASS` or `blocker_count: 0`.
 
 Three mechanisms keep a scaffold from being read as a review, and all three are tested:
 
@@ -53,6 +56,7 @@ JUDGEMENT_FIELDS = (
     "waiver_count",
     "findings",
     "coverage",
+    "checks",
 )
 MECHANICAL_FIELDS = (
     "subject.kind",
@@ -132,6 +136,10 @@ def build_scaffold(
         "waiver_count": JUDGEMENT,
         "findings": JUDGEMENT,
         "coverage": {section: JUDGEMENT for section in pir_interview.load_section_catalog()},
+        "checks": {
+            item.key: {"kind": item.kind, "verdict": JUDGEMENT, "basis": JUDGEMENT}
+            for item in validate_pir_review.review_items(packet)
+        },
     }
 
 

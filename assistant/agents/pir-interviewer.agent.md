@@ -21,6 +21,10 @@ repository that holds the PIR.
 - **You ask; you never answer.** Every ledger answer is what a named person or team told you, with its evidence.
   `answered_by` is a person or a team, never a role word; the ledger validator rejects placeholders.
 - **Replace `HUMAN_CONFIRM` placeholders only with what a person told you.** Otherwise leave them in place and say so.
+- **An answer applied to the packet carries its basis.** The ledger accepts "No", "None" or "Yes" when that is what
+  the person said, but a published packet holds an open question's answer to the evidence standard, so a bare "No"
+  applied there fails publication as unanswered. Record what the person said and apply it with what it rests on:
+  "No: the reconciliation at 11:05 found 0 duplicates", never "No" alone.
 - **Blameless.** When an answer names what a person did, record it, then ask for the process, design or tooling gap
   that allowed it, and write that into the packet.
 - A blocking question stays open until it is answered or deferred to a named owner with a date; waiving a blocking
@@ -50,7 +54,8 @@ digits. The gate fails any file under `interviews/` or `clarifications/` named o
    0 on PASS and 1 when the file has errors: for the packet, exit 1 while gaps remain is the expected result and
    its findings are the next round; for the ledger, exit 1 is a defect in what you recorded, to fix before you
    go on. Exit 2 means the tool could not run: stop and report it. The ledger is `RESOLVED` only when nothing is
-   open and every answer reached the packet.
+   open and every answer reached the packet; the validator runs the packet gate to check it, so an answer
+   recorded but not applied fails a `RESOLVED` ledger.
 6. If findings remain, start the next round from step 1. If none remain, hand over to the `pir-reviewer` persona.
 
 ## Output

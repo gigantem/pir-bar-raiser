@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "A RESOLVED ledger whose packet is still the draft: every answer is recorded, none reached the packet, and the gate still fails on the rules the answers address."
+kind: ledger
+base: examples/ledgers/good/order-capture-draft-L01-resolved.yaml
+expect: [LEDGER-RESOLVED-STILL-FAILING]
+mutations:
+  - {op: replace, path: /scope/packet, value: "examples/draft/order-capture-draft.yaml"}

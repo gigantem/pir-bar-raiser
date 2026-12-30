@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "A review filed before the answers it relies on were given: the filing time bounds the ledger's dates."
+kind: review
+as_path: reviews/order-capture-pool-exhaustion/20260904T000000Z-pir-reviewer.json
+base: examples/reviews/good/order-capture-go-review.json
+expect: [REVIEW-FILING]
+expect_warnings: [REVIEW-LEDGER-AFTER-FILING]
+mutations:
+  - {op: add, path: /notes, value: ["filed before the owner answered"]}

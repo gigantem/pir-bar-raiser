@@ -215,7 +215,7 @@ def test_cli_rejects_incoherent_arguments(argv: list[str]) -> None:
 
 
 def test_cli_writes_a_packet_docx(tmp_path: Path, capsys) -> None:
-    out = tmp_path / "pir.docx"
+    out = tmp_path / "nested" / "rendered" / "pir.docx"
     assert renderer.main(["--packet", str(FINISHED), "--output", str(out)]) == 0
     assert out.stat().st_size > 10_000
     assert renderer.main(["--packet", str(tmp_path / "nope.yaml"), "--output", str(out)]) == 1
@@ -238,3 +238,293 @@ def test_check_writes_its_scratch_docx_outside_the_tree(monkeypatch: pytest.Monk
     assert renderer.main(["--check", str(golden)]) == 0
     assert seen and not seen[0].resolve().is_relative_to(REPO_ROOT)
     assert sorted(p.name for p in golden.parent.iterdir()) == before
+
+
+# ------------------------------------------------------------------ embedded figure images
+
+
+def _minimal_png(width: int = 2, height: int = 2) -> bytes:
+    """Build a valid minimal RGB PNG without external dependencies."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    raw_scanlines = b"".join(b"\x00" + (b"\x0b\x5f\xff" * width) for _ in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(raw_scanlines))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _packet_with_image(tmp_path: Path, image_path: object) -> Path:
+    packet = copy.deepcopy(validate_pir.load_document(FINISHED))
+    packet["metrics"]["figures"][0]["image_path"] = image_path
+    packet_path = tmp_path / "pirs" / "PIR-2026-0412.yaml"
+    packet_path.parent.mkdir(parents=True, exist_ok=True)
+    packet_path.write_text(yaml.safe_dump(packet, sort_keys=False), encoding="utf-8")
+    return packet_path
+
+
+def test_schema_accepts_valid_figure_image_path() -> None:
+    packet = copy.deepcopy(validate_pir.load_document(FINISHED))
+    packet["metrics"]["figures"][0]["image_path"] = "figures/PIR-2026-0412/fig-1.png"
+    findings = validate_pir.validate_packet(
+        packet,
+        validate_pir.load_schema(),
+        validate_pir.blame_patterns(),
+        validate_pir.vague_action_patterns(),
+    )
+    assert not findings.errors
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "/etc/passwd.png",
+        "../outside.png",
+        "figures/../outside.png",
+        "C:\\Windows\\chart.png",
+        "figures/chart.svg",
+        "figures/chart.jpg",
+        "figures/chart with space.png",
+        "figures/bad).png",
+        ".hidden.png",
+        "",
+        "a/" * 130 + "x.png",
+    ],
+    ids=[
+        "absolute",
+        "dot-dot-start",
+        "dot-dot-mid",
+        "windows-path",
+        "svg",
+        "jpg",
+        "space",
+        "markdown-paren",
+        "leading-dot",
+        "empty",
+        "too-long",
+    ],
+)
+def test_schema_rejects_unsafe_or_invalid_figure_image_path(bad_path: str) -> None:
+    packet = copy.deepcopy(validate_pir.load_document(FINISHED))
+    packet["metrics"]["figures"][0]["image_path"] = bad_path
+    findings = validate_pir.validate_packet(
+        packet,
+        validate_pir.load_schema(),
+        validate_pir.blame_patterns(),
+        validate_pir.vague_action_patterns(),
+    )
+    assert any(f.rule == "PIR-SCHEMA" and "image_path" in f.path for f in findings.errors)
+
+
+def test_docx_embeds_figure_png_deterministically_with_alt_text(tmp_path: Path) -> None:
+    import zipfile
+
+    png_bytes = _minimal_png(16, 12)
+    img_file = tmp_path / "figures" / "fig-1.png"
+    img_file.parent.mkdir(parents=True, exist_ok=True)
+    img_file.write_bytes(png_bytes)
+    packet_path = _packet_with_image(tmp_path, "figures/fig-1.png")
+
+    out_a = tmp_path / "out_a.docx"
+    out_b = tmp_path / "out_b.docx"
+    assert (
+        renderer.main(["--packet", str(packet_path), "--repo-root", str(tmp_path), "--output", str(out_a)])
+        == 0
+    )
+    assert (
+        renderer.main(["--packet", str(packet_path), "--repo-root", str(tmp_path), "--output", str(out_b)])
+        == 0
+    )
+    assert out_a.read_bytes() == out_b.read_bytes()
+
+    with zipfile.ZipFile(out_a) as archive:
+        media_entries = [name for name in archive.namelist() if name.startswith("word/media/")]
+        assert media_entries == ["word/media/image1.png"]
+        assert archive.read("word/media/image1.png") == png_bytes
+        doc_xml = archive.read("word/document.xml").decode("utf-8")
+    assert 'descr="FIG-1:' in doc_xml
+    # A 16 px wide image must not be artificially upscaled to the 16 cm page cap (~5,760,000 EMU).
+    import re
+
+    extents = [int(cx) for cx in re.findall(r'<wp:extent cx="(\d+)"', doc_xml)]
+    assert extents and extents[0] < 500_000
+
+
+def test_markdown_and_docx_escape_hostile_alt_text(tmp_path: Path) -> None:
+    import zipfile
+
+    png_bytes = _minimal_png(8, 8)
+    img_file = tmp_path / "figures" / "fig-1.png"
+    img_file.parent.mkdir(parents=True, exist_ok=True)
+    img_file.write_bytes(png_bytes)
+    packet = copy.deepcopy(validate_pir.load_document(FINISHED))
+    packet["metrics"]["figures"][0]["caption"] = 'Order Capture [5xx](http://evil) <tag>"& rate'
+    packet["metrics"]["figures"][0]["image_path"] = "figures/fig-1.png"
+    packet_path = tmp_path / "pirs" / "PIR-2026-0412.yaml"
+    packet_path.parent.mkdir(parents=True, exist_ok=True)
+    packet_path.write_text(yaml.safe_dump(packet, sort_keys=False), encoding="utf-8")
+
+    md_writer = renderer.build(packet_path, "md", False, repo_root=tmp_path)
+    assert isinstance(md_writer, renderer.MarkdownWriter)
+    md = md_writer.text()
+    assert r'![FIG-1: Order Capture \[5xx\]\(http://evil\) <tag>"& rate](figures/fig-1.png)' in md
+
+    docx_writer = renderer.build(packet_path, "docx", False, repo_root=tmp_path)
+    assert isinstance(docx_writer, renderer.DocxWriter)
+    # Control characters passed directly to figure_image must be stripped before OOXML serialization.
+    docx_writer.figure_image("figures/fig-1.png", png_bytes, "FIG-1: ctrl\x07\nstripped")
+    out = tmp_path / "hostile.docx"
+    docx_writer.save(out)
+    with zipfile.ZipFile(out) as archive:
+        doc_xml = archive.read("word/document.xml").decode("utf-8")
+    assert "\x07" not in doc_xml
+    assert "&lt;tag&gt;&quot;&amp;" in doc_xml
+    assert 'descr="FIG-1: ctrl stripped"' in doc_xml
+
+
+def test_default_repo_root_uses_packet_directory_not_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    cwd_dir = tmp_path / "sensitive_cwd"
+    (cwd_dir / "figures").mkdir(parents=True)
+    (cwd_dir / "figures" / "secret.png").write_bytes(_minimal_png())
+
+    pkt_dir = tmp_path / "untrusted_pkt"
+    pkt_dir.mkdir()
+    packet = copy.deepcopy(validate_pir.load_document(FINISHED))
+    packet["metrics"]["figures"][0]["image_path"] = "figures/secret.png"
+    pkt_path = pkt_dir / "PIR-2026-0412.yaml"
+    pkt_path.write_text(yaml.safe_dump(packet, sort_keys=False), encoding="utf-8")
+
+    monkeypatch.chdir(cwd_dir)
+    # Without --repo-root, the renderer must NOT read sensitive_cwd/figures/secret.png.
+    assert renderer.main(["--packet", str(pkt_path), "--format", "md"]) == 1
+    assert "figures/secret.png" in capsys.readouterr().err
+
+    # Putting the image inside the packet's own directory works cleanly without --repo-root.
+    (pkt_dir / "figures").mkdir()
+    (pkt_dir / "figures" / "secret.png").write_bytes(_minimal_png())
+    assert renderer.main(["--packet", str(pkt_path), "--format", "md"]) == 0
+
+
+def test_packet_model_requires_repo_root_for_image_path() -> None:
+    packet = copy.deepcopy(validate_pir.load_document(FINISHED))
+    packet["metrics"]["figures"][0]["image_path"] = "figures/fig-1.png"
+    with pytest.raises(ValueError, match="repo_root is required"):
+        renderer.packet_model(packet)
+
+
+def test_renderer_refuses_path_escaping_repo_root_containment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "figures").mkdir(parents=True)
+    packet_path = _packet_with_image(repo, "figures/escape.png")
+    monkeypatch.setattr(renderer.safe_loader, "contained_path", lambda _ref, _root: None)
+
+    rc = renderer.main(["--packet", str(packet_path), "--repo-root", str(repo), "--format", "md"])
+    assert rc == 1
+    assert "escapes repo root" in capsys.readouterr().err
+
+
+def test_renderer_refuses_symlink_escaping_repo_root(tmp_path: Path, capsys) -> None:
+    repo = tmp_path / "repo"
+    (repo / "figures").mkdir(parents=True)
+    outside = tmp_path / "secret.png"
+    outside.write_bytes(_minimal_png())
+    try:
+        (repo / "figures" / "escape.png").symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows host lacks symlink creation privilege")
+        raise
+    packet_path = _packet_with_image(repo, "figures/escape.png")
+
+    rc = renderer.main(["--packet", str(packet_path), "--repo-root", str(repo), "--format", "md"])
+    assert rc == 1
+    assert "escapes repo root" in capsys.readouterr().err
+
+
+def test_renderer_refuses_missing_non_png_oversized_and_huge_dimension_images(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # Missing image
+    missing_pkt = _packet_with_image(tmp_path, "figures/missing.png")
+    assert renderer.main(["--packet", str(missing_pkt), "--repo-root", str(tmp_path), "--format", "md"]) == 1
+    assert "figures/missing.png" in capsys.readouterr().err
+
+    # Non-PNG bytes disguised as .png
+    bad_file = tmp_path / "figures" / "fake.png"
+    bad_file.parent.mkdir(parents=True, exist_ok=True)
+    bad_file.write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+    fake_pkt = _packet_with_image(tmp_path, "figures/fake.png")
+    assert renderer.main(["--packet", str(fake_pkt), "--repo-root", str(tmp_path), "--format", "md"]) == 1
+    assert "not a valid PNG" in capsys.readouterr().err
+
+    # Path traversal bypassing schema validation
+    trav_pkt = _packet_with_image(tmp_path, "../outside.png")
+    assert renderer.main(["--packet", str(trav_pkt), "--repo-root", str(tmp_path), "--format", "md"]) == 1
+    assert "relative forward-slash .png path" in capsys.readouterr().err
+
+    # Excessive PNG dimensions (decompression bomb guard) — valid IHDR CRC so dimension guard fires directly.
+    import struct
+    import zlib
+
+    bomb_ihdr_data = struct.pack(">IIBBBBB", 99999, 99999, 8, 2, 0, 0, 0)
+    bomb_crc = zlib.crc32(b"IHDR" + bomb_ihdr_data) & 0xFFFFFFFF
+    bomb_ihdr = (
+        b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + bomb_ihdr_data + struct.pack(">I", bomb_crc)
+    )
+    bomb_file = tmp_path / "figures" / "bomb.png"
+    bomb_file.write_bytes(bomb_ihdr)
+    bomb_pkt = _packet_with_image(tmp_path, "figures/bomb.png")
+    assert renderer.main(["--packet", str(bomb_pkt), "--repo-root", str(tmp_path), "--format", "md"]) == 1
+    assert "dimensions 99999x99999 exceed limit" in capsys.readouterr().err
+
+    # Corrupt PNG (valid IHDR, corrupted IDAT CRC) fails cleanly with exit 1, no traceback
+    corrupt_bytes = bytearray(_minimal_png(8, 8))
+    corrupt_bytes[-18] ^= 0xFF
+    corrupt_file = tmp_path / "figures" / "corrupt.png"
+    corrupt_file.write_bytes(bytes(corrupt_bytes))
+    corrupt_pkt = _packet_with_image(tmp_path, "figures/corrupt.png")
+    assert (
+        renderer.main(
+            [
+                "--packet",
+                str(corrupt_pkt),
+                "--repo-root",
+                str(tmp_path),
+                "--format",
+                "docx",
+                "--output",
+                str(tmp_path / "bad.docx"),
+            ]
+        )
+        == 1
+    )
+    assert "PNG CRC check" in capsys.readouterr().err
+
+    # Over-length (>260 chars) and trailing newline rejected at Python layer
+    long_pkt = _packet_with_image(tmp_path, "a/" * 130 + "x.png")
+    assert renderer.main(["--packet", str(long_pkt), "--repo-root", str(tmp_path), "--format", "md"]) == 1
+    assert "5-260 chars" in capsys.readouterr().err
+
+    nl_pkt = _packet_with_image(tmp_path, "figures/valid.png\n")
+    assert renderer.main(["--packet", str(nl_pkt), "--repo-root", str(tmp_path), "--format", "md"]) == 1
+    assert "5-260 chars" in capsys.readouterr().err
+
+    # Oversized byte length
+    valid_file = tmp_path / "figures" / "valid.png"
+    valid_file.write_bytes(_minimal_png(16, 16))
+    valid_pkt = _packet_with_image(tmp_path, "figures/valid.png")
+    monkeypatch.setattr(renderer, "MAX_FIGURE_IMAGE_BYTES", 32)
+    assert renderer.main(["--packet", str(valid_pkt), "--repo-root", str(tmp_path), "--format", "md"]) == 1
+    assert "exceeds the limit" in capsys.readouterr().err

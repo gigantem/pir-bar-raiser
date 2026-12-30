@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Mike Gigante <mike.gigante@gmail.com>
+description: "An answer that records a person's failing rather than the process gap, on its way into a blameless packet."
+kind: ledger
+base: examples/ledgers/good/order-capture-draft-L01-resolved.yaml
+expect: [LEDGER-BLAME-LANGUAGE]
+mutations:
+  - {op: replace, path: /questions/0/answer, value: "The alert fired at 09:27, but the on-call engineer was careless and read it late, so detection is the 09:21 customer-care report."}

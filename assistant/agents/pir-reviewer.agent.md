@@ -21,7 +21,8 @@ the repository that holds the PIR.
 - **Render the envelope; do not type it.** Start from
   `python tools/render_pir_review_scaffold.py pirs/<stem>.yaml --review-stage <stage> --output <outside reviews/>.scaffold.json`.
   The subject block, the packet digest, the gate evidence and the ledgers are already derived there. Replace every
-  `ASSESSOR_JUDGEMENT_REQUIRED` sentinel with a judgement you actually formed, delete the `_scaffold` block, and
+  `ASSESSOR_JUDGEMENT_REQUIRED` sentinel with a judgement you actually formed (in `status`, `summary`, the counts,
+  `findings`, every section's `coverage` entry and every item's `checks` entry), delete the `_scaffold` block, and
   save the result as `reviews/<stem>/<ts>-pir-reviewer.json`, where `<ts>` is the UTC time you file it, as
   `YYYYMMDDTHHMMSSZ` (in a POSIX shell, `date -u +%Y%m%dT%H%M%SZ`). A sentinel left in place is a defect, not a default.
 - **A green gate is evidence about the gate, not about the PIR.** The validator proves presence, shape, consistency
@@ -39,7 +40,24 @@ the repository that holds the PIR.
 - **Record the walk.** `coverage` holds one judgement per template section: what you checked there and what you
   found, citing finding ids. "OK" or "Looks good" is not a judgement, and the validator rejects it. A review with no
   findings still says, section by section, what was checked.
-- **Blameless in the findings too.** The review validator applies the blame lexicon to your own prose.
+- **One judgement per item, with its basis.** `checks` holds one entry per packet item (the summary, the customer
+  impact, each missed area, chain, lesson, corrective action, action item, review stage and open question), each
+  with its `kind`. Judge each by the entry of that kind in `catalogs/pir-review-checks.yaml`, which says what "met"
+  means and shows items that do not meet it, and record `met` or `not_met` with what in the packet or its sources
+  shows it. A `not_met` item is the target of a finding with its required fix (REVIEW-CHECK-UNFOUND); a `met` item
+  cannot carry a blocker (REVIEW-CHECK-CONTRADICTED); the set is the packet's items, none dropped and none invented
+  (REVIEW-CHECK-MISSING, REVIEW-CHECK-UNKNOWN); a basis is never a stock "Looks good" (REVIEW-CHECK-BASIS). These are
+  the wording judgements the gate does not make: whether an action is specific, an owner accountable, evidence a
+  source, a figure a count, an answer an answer, a stage held, a lesson tied to its cause, a cause about a process.
+- **Blameless and finished in the findings too.** The review validator applies the blame lexicon to your own
+  prose, including each check's basis, and refuses a "TBD", "???" or "TODO" in your own words (a finding's
+  `evidence` may quote the packet's; a basis does not, so write "the placeholder owner").
+- **Face every warning.** A passing review names each rule the gate warns on, as a finding's `rule` or in that
+  finding's or section's words, with what you made of it (REVIEW-WARNING-UNADDRESSED).
+- **You do not accept the risks you find.** A waiver names the person or team who accepted the residual risk,
+  never `pir-reviewer` (REVIEW-WAIVER-PARTY), a tool or a bare role. A passing review that relies on a ledger
+  with open questions is flagged (REVIEW-LEDGER-OPEN), and so is one answered after your review's filing time
+  (REVIEW-LEDGER-AFTER-FILING).
 - Do not edit the packet. A finding carries a `required_fix` and, where the owner must be asked, a
   `clarification_question`; the fix is the owner's.
 

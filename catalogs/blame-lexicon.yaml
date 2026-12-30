@@ -13,20 +13,20 @@
 # invisible characters and Cyrillic/Greek lookalikes removed: separators collapsed to one space
 # ("Human-error" reads "human error"), and in-word separators removed ("care-lessly" reads
 # "carelessly"). Write `\s?` between words so both views match.
-version: 0.1
+version: 0.2
 terms:
   - term: human error
-    pattern: '\bhuman\s?error\b'
+    pattern: '\bhuman\s?(?:errors?|mistakes?|oversights?|lapses?)\b'
     severity: high
     why_it_matters: Names a person as the cause and stops the Five Whys one step short of the process that let the error reach production.
     remediation: Ask why the process allowed the action to have that effect, and record that as the root cause.
   - term: operator error
-    pattern: '\boperator\s?error\b'
+    pattern: '\boperator\s?(?:errors?|mistakes?|oversights?|lapses?)\b'
     severity: high
     why_it_matters: Same as human error; the operator is where the chain starts, not where it ends.
     remediation: Ask what made the erroneous action possible and undetected.
   - term: user error
-    pattern: '\b(?:user|pilot)\s?errors?\b'
+    pattern: '\b(?:user|pilot)\s?(?:errors?|mistakes?|oversights?|lapses?)\b'
     severity: high
     why_it_matters: Moves the cause onto whoever was using the system, customer or colleague.
     remediation: Ask why the system let that use cause harm, and record that as the root cause.
@@ -71,7 +71,7 @@ terms:
     why_it_matters: Assigns fault to a party rather than finding the cause.
     remediation: Replace with the causal statement the evidence supports.
   - term: their fault
-    pattern: '\b(?:their|his|her|whose)\s+fault\b(?!\s?(?:toleran|domain|inject|isolat|handl|detect|line|code|tree))'
+    pattern: '\b(?:their|his|her|whose)\s+faults?\b(?!\s?(?:toleran|domain|inject|isolat|handl|detect|line|code|tree))'
     severity: high
     why_it_matters: Assigns fault to a person; "fault tolerance" and "fault domain" are not matched.
     remediation: Replace with the causal statement the evidence supports.

@@ -119,6 +119,21 @@ not run, because of a wrong argument or a file that cannot be opened ("cannot be
 was validated"), most often a mistyped path. See
 [Usage: what the results mean](usage.md#what-the-results-mean).
 
+**"… a fault in the validator, not a gap in the artifact" (exit 2).**
+The validator itself failed part-way through that file, so its findings are incomplete and none of
+them should be acted on. The other files in the same run are still validated. This is a bug in the
+tool: [open an issue](https://github.com/gigantem/pir-bar-raiser/issues) with the message and the
+shape of the value it stopped at, never the PIR itself.
+
+**A finding on text that looks right (`PIR-OWNER-PLACEHOLDER`, `PIR-BLAME-LANGUAGE`).**
+The validators read text the way a reader sees it: invisible characters (a zero-width space, a
+direction mark) are dropped, accents on Latin, Greek and Cyrillic letters are dropped, and a
+Cyrillic or Greek letter that looks Latin is read as Latin when it sits in a word with Latin
+letters. A value pasted from a chat or a document can carry them, so an owner that shows as
+"Product owner" or "TBD" is read as exactly that. Retype the value. A real name with accents is
+not affected: "José" is read as "Jose", which no list holds. Words wholly in another alphabet keep
+their letters, and so do marks in scripts such as Devanagari or Thai.
+
 **"REFUSING TO WRITE … reviews/ holds attestations a reviewer signed".**
 The review scaffold is not a review, so the tool will not write it anywhere a review could be
 mistaken for one: inside a directory called `reviews`, through a symbolic link, or under a review's
@@ -134,20 +149,73 @@ The review claims a stage the PIR has not reached, such as a `go` review of a pa
 `draft`. Move the packet's `status` on when it really is in that review, or review at an earlier
 stage.
 
+**`REVIEW-WARNING-UNADDRESSED`.**
+The review passes, but the gate warns on the packet and the review says nothing about that rule.
+Add a finding whose `rule` is the warned rule, or name the rule in the section's `coverage` entry
+with what you made of it.
+
+**`REVIEW-WAIVER-PARTY`.**
+A waiver is accepted by `pir-reviewer`. The reviewer finds the risk; the person or team who accepts
+it is named in `waiver.by`, such as the GO forum or the product owner.
+
+**`REVIEW-PLACEHOLDER-TEXT`.**
+A "TBD", "???", "TODO" or `HUMAN_CONFIRM` is left in the review's own words (the summary, a coverage
+entry, a rationale, a fix, a question, a note, a waiver's reason or a check's basis). Finish the
+judgement, or record `FAIL` until it is formed. A finding's `evidence` may quote the packet's own
+placeholder; a basis does not, so write "the placeholder owner" rather than quoting it.
+
+**`REVIEW-CHECK-MISSING` or `REVIEW-CHECK-UNKNOWN`.**
+The review's `checks` block does not match the packet's items: a judgement was dropped, one was
+added for an item the packet does not have, or an item is judged as the wrong kind. The scaffold
+renders exactly one entry per item with its kind; start from a fresh scaffold of the packet as it is
+now and carry your judgements across. The set is compared only while the review is of the packet's
+current bytes: a `FAIL` review of a packet that has since changed is history and its set is not
+compared; a pass of changed bytes is already refused as unverified.
+
+**`REVIEW-CHECK-BASIS`.**
+A check's basis is "Looks good", "No issues found" or another whole-value stock phrase (a very
+short one, such as "OK", also fails the schema's minimum length). Say what in the packet or its
+sources shows the verdict: which clause, which figure, which owner agreed.
+
+**`REVIEW-CHECK-UNFOUND`.**
+An item is judged `not_met` but no finding targets it, so the shortfall has no required fix. Record
+the finding (its `target` is the item's id, its path, or a path inside it such as
+`$.customer_impact.how_many` or `$.action_items[0].owner`), or judge the item `met` and say on what
+basis. A path on an id-keyed item is matched only while the review is of the packet's current bytes.
+
+**`REVIEW-CHECK-CONTRADICTED`.**
+An item is judged `met` while a blocker finding targets it. A met item cannot block: judge it
+`not_met`, or lower the finding's severity if it does not block.
+
 **`LEDGER-…` findings about questions or pointers.**
 The ledger is held to the interview it came from (same questions, word for word) and to the packet
 (every `applied_to` pointer must name something that exists). If you edited the packet by hand and
 removed a value an answer had put there, the ledger reports it.
+
+**`LEDGER-RESOLVED-STILL-FAILING`.**
+The ledger says `RESOLVED`, but the packet it names still fails the rule an answered question was
+about. Either the answer never reached the packet (apply it, then validate the packet), or `scope.packet`
+names the wrong file, or the question cannot be closed yet: record it as `deferred` with an owner
+and a date, or `waived` with a reason, and the ledger will no longer claim it was answered.
+
+**`LEDGER-APPLIED-CONTAINER` and `LEDGER-APPLIED-ELSEWHERE` (warnings).**
+An `applied_to` pointer should name the field or the entry the answer changed, such as
+`/key_timings/time_to_detect_minutes` or `/timeline/5`, not a whole section such as `/timeline`, and
+at least one pointer should be in the section the question was about.
 
 **`check_artifact_conventions.py` says SKIP.**
 Nothing is filed under `interviews/`, `clarifications/` or `reviews/` yet. A skip is not a pass; it
 means there was nothing to check.
 
 **"… leaves the repository root, so it is not opened", "an artifact may be at most 1048576 bytes",
-or "YAML aliases … are not accepted".**
+"… nests more than 64 levels deep", "YAML aliases … are not accepted", "YAML merge keys (<<) are not
+accepted" or "the key … appears twice".**
 The tools read every artifact as someone else's input: a cited path must stay inside the workspace
-(run the tools from its root), a file over 1 MiB is refused unread, and YAML aliases (`*name`) are
-refused. Keep cited files inside the workspace, or mark evidence that lives elsewhere as `external:`.
+(run the tools from its root), a file over 1 MiB is refused unread, one nested more than 64 levels
+deep is refused, and so are YAML aliases (`*name`) and merge keys (`<<:`). A key written twice in one
+mapping is refused too: a person reading from the top sees the first value and a YAML reader keeps
+the last, so the two would be reading different PIRs. Write each key once, where it belongs. Keep
+cited files inside the workspace, or mark evidence that lives elsewhere as `external:`.
 
 ## The rendered document
 

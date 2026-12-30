@@ -13,9 +13,11 @@ Two layers:
    individually.
 
 Exit code: 1 when any packet carries an error-severity finding, 0 otherwise, and 2 when it could not
-run: a wrong argument, an unreadable schema, or a packet that cannot be opened. Warnings never
-change the exit code unless ``--warnings-as-errors`` is given; they are still written to the
-gap report, because the interview asks about them too.
+run: a wrong argument, an unreadable schema or one without the timestamp and date shapes, a packet
+that cannot be opened, or a fault in the validator itself, when a packet's findings are incomplete.
+Warnings never change the exit code unless ``--warnings-as-errors`` is given; they are still written
+to the gap report, because the interview asks about them too. Each verdict and its findings are
+printed on stdout; progress and the reason a run stopped go to stderr.
 
 The lexicons are read from catalogs/ so that there is one definition of "blaming" and "vague"
 shared by the validator, the interview and the template appendix.
@@ -24,14 +26,18 @@ shared by the validator, the interview and the template appendix.
 from __future__ import annotations
 
 import argparse
+import functools
 import itertools
 import json
+import os
 import re
 import sys
-import unicodedata
-from dataclasses import asdict, dataclass
+import tempfile
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 if sys.version_info < (3, 12):  # noqa: UP036 - the floor guard is for interpreters below the target
@@ -40,14 +46,147 @@ if sys.version_info < (3, 12):  # noqa: UP036 - the floor guard is for interpret
         "Run the PIR tools with a Python 3.12 or later interpreter."
     )
 
-import yaml
-from jsonschema import Draft202012Validator
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lexicon_matcher
+import verdict_v1
+from lexicon_matcher import (
+    ACTION_SENTENCE_BREAK as ACTION_SENTENCE_BREAK,
+)
+from lexicon_matcher import (
+    ALPHABETIC_SCRIPTS as ALPHABETIC_SCRIPTS,
+)
+from lexicon_matcher import (
+    CLAUSE_BREAK as CLAUSE_BREAK,
+)
+from lexicon_matcher import (
+    CONFUSABLES as CONFUSABLES,
+)
+from lexicon_matcher import (
+    INTRAWORD as INTRAWORD,
+)
+from lexicon_matcher import (
+    INVISIBLE_CATEGORIES as INVISIBLE_CATEGORIES,
+)
+from lexicon_matcher import (
+    JOINING_DOT as JOINING_DOT,
+)
+from lexicon_matcher import (
+    LATIN_LETTER as LATIN_LETTER,
+)
+from lexicon_matcher import (
+    LEADING_ASIDE as LEADING_ASIDE,
+)
+from lexicon_matcher import (
+    MIXED_SCRIPT_WORD as MIXED_SCRIPT_WORD,
+)
+from lexicon_matcher import (
+    SEPARATORS as SEPARATORS,
+)
+from lexicon_matcher import (
+    VAGUE_MODAL as VAGUE_MODAL,
+)
+from lexicon_matcher import (
+    VAGUE_PREAMBLE as VAGUE_PREAMBLE,
+)
+from lexicon_matcher import (
+    VAGUE_SUBJECT as VAGUE_SUBJECT,
+)
+from lexicon_matcher import (
+    VagueOpening as VagueOpening,
+)
+from lexicon_matcher import (
+    VagueTerm as VagueTerm,
+)
+from lexicon_matcher import (
+    action_sentences as action_sentences,
+)
+from lexicon_matcher import (
+    blame_terms_in as blame_terms_in,
+)
+from lexicon_matcher import (
+    fold as fold,
+)
+from lexicon_matcher import (
+    lexicon_views as lexicon_views,
+)
+from lexicon_matcher import (
+    opening_term as opening_term,
+)
+from lexicon_matcher import (
+    read_lookalikes as read_lookalikes,
+)
+from lexicon_matcher import (
+    vague_openings as vague_openings,
+)
+
+try:
+    import safe_loader
+    import yaml
+    from jsonschema import Draft202012Validator
+    from safe_loader import (
+        MAX_DOCUMENT_BYTES as MAX_DOCUMENT_BYTES,
+    )
+    from safe_loader import (
+        MAX_DOCUMENT_DEPTH as MAX_DOCUMENT_DEPTH,
+    )
+    from safe_loader import (
+        PACKET_MAX_BYTES as PACKET_MAX_BYTES,
+    )
+    from safe_loader import (
+        SUPPORTED_SUFFIXES as SUPPORTED_SUFFIXES,
+    )
+    from safe_loader import (
+        TELEMETRY_MAX_BYTES as TELEMETRY_MAX_BYTES,
+    )
+    from safe_loader import (
+        YAML_MERGE_TAG as YAML_MERGE_TAG,
+    )
+    from safe_loader import (
+        NoAliasLoader as NoAliasLoader,
+    )
+    from safe_loader import (
+        SafeLoaderError as SafeLoaderError,
+    )
+    from safe_loader import (
+        SafeLoaderYAMLError as SafeLoaderYAMLError,
+    )
+    from safe_loader import (
+        _refuse_repeated_keys as _refuse_repeated_keys,
+    )
+    from safe_loader import (
+        contained_path as contained_path,
+    )
+    from safe_loader import (
+        load_document as load_document,
+    )
+    from safe_loader import (
+        nesting_depth as nesting_depth,
+    )
+    from safe_loader import (
+        parse_document as parse_document,
+    )
+    from safe_loader import (
+        parse_json_document as parse_json_document,
+    )
+    from safe_loader import (
+        read_bounded_text as read_bounded_text,
+    )
+except ImportError as _imp_exc:
+    if __name__ == "__main__":
+        print(
+            f"ERROR: missing required runtime dependency ({_imp_exc.name or _imp_exc}); "
+            "install the PIR requirements before running validate_pir.py",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+    raise
+
+TOOL_VERSION = "0.3.0"
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCHEMA_PATH = REPO_ROOT / "schemas" / "pir-packet.schema.json"
 BLAME_LEXICON_PATH = REPO_ROOT / "catalogs" / "blame-lexicon.yaml"
 VAGUE_ACTION_LEXICON_PATH = REPO_ROOT / "catalogs" / "vague-action-lexicon.yaml"
-SUPPORTED_SUFFIXES = {".json", ".yaml", ".yml"}
 
 ERROR = "error"
 WARNING = "warning"
@@ -62,12 +201,15 @@ RULES: dict[str, tuple[str, str]] = {
     "PIR-SCHEMA": ("cross_cutting", ERROR),
     "PIR-BLAME-LANGUAGE": ("cross_cutting", ERROR),
     "PIR-ID-DUPLICATE": ("cross_cutting", ERROR),
+    "PIR-ID-AMBIGUOUS": ("cross_cutting", WARNING),
     "PIR-OWNER-PLACEHOLDER": ("cross_cutting", ERROR),
     "PIR-DATE-INVALID": ("cross_cutting", ERROR),
     "PIR-EVIDENCE-PLACEHOLDER": ("cross_cutting", ERROR),
+    "PIR-PLACEHOLDER-TEXT": ("cross_cutting", ERROR),
     "PIR-TIME-ORDER": ("document_control", ERROR),
     "PIR-TIMESTAMPS-COLLAPSED": ("document_control", ERROR),
     "PIR-TIMINGS-DECLARED": ("document_control", ERROR),
+    "PIR-TIMINGS-ZERO": ("document_control", WARNING),
     "PIR-DUE-DRAFT-LATE": ("document_control", WARNING),
     "PIR-DUE-PUBLISH-LATE": ("document_control", WARNING),
     "PIR-DUE-BEFORE-INCIDENT": ("document_control", ERROR),
@@ -107,10 +249,13 @@ RULES: dict[str, tuple[str, str]] = {
     "PIR-AI-CA-UNKNOWN": ("action_items", ERROR),
     "PIR-CA-NO-AI": ("action_items", ERROR),
     "PIR-AI-VAGUE": ("action_items", ERROR),
+    "PIR-AI-VAGUE-LATER-SENTENCE": ("action_items", WARNING),
     "PIR-AI-NOT-AGREED": ("action_items", ERROR),
     "PIR-AI-DUE-BEFORE-INCIDENT": ("action_items", ERROR),
     "PIR-AI-DUE-FAR": ("action_items", ERROR),
     "PIR-GO-REVIEW-NO-TEAM": ("review", ERROR),
+    "PIR-REVIEW-BEFORE-MITIGATION": ("review", ERROR),
+    "PIR-REVIEW-STAGE-ORDER": ("review", WARNING),
     "PIR-PUBLISHED-NO-REVIEW": ("review", ERROR),
     "PIR-PUBLISHED-OPEN-QUESTION": ("review", ERROR),
 }
@@ -128,6 +273,18 @@ PUBLISH_DUE_MAX_DAYS = 14
 #: resolved is a placeholder date ("2099-12-31") or a programme; a programme is tracked as dated
 #: milestones within the year.
 ACTION_DUE_MAX_DAYS = 365
+
+#: An incident resolved within a minute of its impact starting has no duration on paper: every
+#: timing rounds to 0 and no time rule can see it. A near miss (no customer impact, so the first four
+#: instants coincide) is legitimate when its resolution took time, so the bound is on the whole span.
+COLLAPSED_SPAN = timedelta(minutes=1)
+#: Three or more timings of 0 minutes: a near miss, or a lifecycle typed as one instant. A warning,
+#: because the first is honest.
+ZERO_TIMINGS_MINIMUM = 3
+
+#: The review stages in the order they happen: team, then GO, then executive GO. Stakeholder
+#: alignment has no place in the sequence.
+REVIEW_STAGE_ORDER = ("team", "go", "exec_go")
 
 #: Values that name nobody, matched against the whole value once it is normalised (lower case,
 #: whitespace collapsed, surrounding punctuation and a leading article removed; see `core_text`).
@@ -175,6 +332,29 @@ ROLE_WORDS: tuple[str, ...] = (
     "facilitator",
 )
 
+#: Values that name a channel or a tool rather than someone accountable or someone who can be asked:
+#: an owner, a reviewer, a waiver's party or a ledger's answerer that is "ChatGPT" or "the interview"
+#: names nobody. A denylist matched against the whole normalised value, like the two above: it
+#: proves a value IS generic, never that a value IS a person, so "A. Example (Order Capture product
+#: owner)" passes and "ChatGPT" does not.
+CHANNELS_AND_TOOLS: tuple[str, ...] = (
+    "interview",
+    "chat",
+    "agent",
+    "assistant",
+    "ai",
+    "llm",
+    "bot",
+    "model",
+    "chatgpt",
+    "claude",
+    "copilot",
+    "gemini",
+    "me",
+    "myself",
+    "i",
+)
+
 #: Marks of unfinished text that no name, answer or piece of evidence carries, wherever they appear:
 #: "Owner: TBD", "N/A (tbc)", "HUMAN_CONFIRM_OWNER", "???".
 PLACEHOLDER_MARKS = re.compile(
@@ -213,25 +393,6 @@ EVIDENCE_PLACEHOLDERS: frozenset[str] = frozenset(
         "stops recurrence",
     )
 )
-
-#: Characters that render as nothing yet split a word for a regex: zero-width space, non-joiner,
-#: joiner, word joiner, byte-order mark, soft hyphen.
-INVISIBLE = re.compile("[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
-
-#: Cyrillic and Greek letters that render like Latin ones, so "human error" typed with a Cyrillic "a"
-#: is still "human error". str.maketrans raises if the two sides ever differ in length.
-CONFUSABLES = str.maketrans(
-    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04cf\u043a\u043c\u043d\u0442\u0432"
-    "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0406\u0408\u0405"
-    "\u03b1\u03bf\u03c1\u03b9\u03ba\u03bd\u03c5"
-    "\u0391\u0392\u0395\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7\u0396",
-    "aeopcyxijsdlkmhtbABEKMHOPCTXIJSaopikvuABEHIKMNOPTYXZ",
-)
-
-#: Runs of whitespace, hyphens and dashes, underscores and markdown emphasis between words.
-SEPARATORS = re.compile(r"[\s\-\u2010-\u2015\u2212_*~`]+")
-#: The same characters inside a word ("care-lessly"), which a reader's eye joins.
-INTRAWORD = re.compile(r"(?<=[^\W_])[\-\u2010-\u2015\u2212_*~`]+(?=[^\W_])")
 
 #: Timeline phases that must appear, and the lifecycle timestamp each must agree with.
 ANCHORED_PHASES: dict[str, str] = {
@@ -275,7 +436,7 @@ ACTOR_ROOT_CAUSE = re.compile(
     re.IGNORECASE,
 )
 SENTENCE_BREAK = re.compile(r"(?<=[.!?;])\s+")
-AVERAGE_WORDS = re.compile(r"\b(?:average|avg|mean)\b", re.IGNORECASE)
+AVERAGE_WORDS = re.compile(r"\b(?:averag(?:e|ed|es|ing)|avg|mean)\b", re.IGNORECASE)
 _MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
     r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
@@ -296,7 +457,7 @@ SUMMARY_DATE = re.compile(
 )
 #: An identifier with digits in it: "INC-2026-0412", "CHG-88213", "CA-1", "p99". Its digits are neither a
 #: figure nor a date ("INC-2026-0412" is not "in 2026").
-ID_TOKEN = re.compile(r"\b[A-Za-z]+(?:[-_/.]?[A-Za-z]*\d)+[A-Za-z]*\b")
+ID_TOKEN = re.compile(r"\b[A-Za-z]+(?:[-\u2010-\u2015\u2212_/.]?[A-Za-z]*\d)+[A-Za-z]*\b")
 #: Digits that are not figures: identifiers, ISO dates and timestamps, times of day, and dates in
 #: words. What is left must carry the figure.
 NOT_A_FIGURE = re.compile(
@@ -308,6 +469,10 @@ NOT_A_FIGURE = re.compile(
 )
 DIGIT = re.compile(r"\d")
 NOT_DETERMINED = "not determined:"
+#: Punctuation between words, so "see: Q-001" reads as "see above" once the id is read as "above".
+PUNCTUATION_RUN = re.compile(r"[^\w\s]+")
+#: The zeros that open a number, so "AI-01" and "AI-1" read as the same id.
+LEADING_ZEROS = re.compile(r"(?<!\d)0+(?=\d)")
 
 
 @dataclass(frozen=True)
@@ -347,152 +512,52 @@ class Findings:
 # ------------------------------------------------------------------------------------- loading
 
 
-#: The largest artifact any tool will read: some forty times the largest worked example (26 KB). A file
-#: above it is refused unread.
-MAX_DOCUMENT_BYTES = 1 << 20
-
-
-class NoAliasLoader(yaml.SafeLoader):
-    """SafeLoader that refuses YAML aliases. `safe_load` expands every alias, so a few hundred bytes
-    of nested anchors become millions of nodes (210 bytes can make 262,144). No PIR artifact
-    needs an alias; an anchor alone is harmless and still parses."""
-
-    def compose_node(self, parent: Any, index: Any) -> Any:
-        if self.check_event(yaml.AliasEvent):
-            event = self.peek_event()
-            raise yaml.composer.ComposerError(
-                None,
-                None,
-                "YAML aliases (*name, <<: *name) are not accepted in a PIR artifact",
-                event.start_mark,
-            )
-        return super().compose_node(parent, index)
-
-
-def parse_document(path: Path, *, yaml_for_any_suffix: bool = False) -> Any:
-    """The parsed content of a YAML or JSON artifact, refusing an oversized file and any YAML alias.
-
-    `.json` is read as JSON; `.yaml` and `.yml` as YAML, and so is any other suffix when
-    `yaml_for_any_suffix` is set; otherwise another suffix is an error."""
-    size = path.stat().st_size
-    if size > MAX_DOCUMENT_BYTES:
-        raise ValueError(f"{path} is {size} bytes; an artifact may be at most {MAX_DOCUMENT_BYTES} bytes")
-    text = path.read_text(encoding="utf-8")
-    if path.suffix == ".json":
-        return json.loads(text)
-    if path.suffix in {".yaml", ".yml"} or yaml_for_any_suffix:
-        return yaml.load(text, Loader=NoAliasLoader)  # a SafeLoader subclass: no arbitrary objects
-    raise ValueError(
-        f"unsupported packet format '{path.suffix}'; expected one of {sorted(SUPPORTED_SUFFIXES)}"
-    )
-
-
-def contained_path(reference: str, repo_root: Path) -> Path | None:
-    """`repo_root / reference` when it stays inside `repo_root`, else None.
-
-    A cited path is joined onto the root and then read, and `root / "/etc/x"` is `/etc/x`, so an
-    absolute reference, a drive or a `..` that climbs out, or a symbolic link leading out, is refused
-    before anything is opened."""
-    if PurePosixPath(reference).is_absolute() or PureWindowsPath(reference).anchor:
-        return None
-    target = repo_root / reference
-    try:
-        target.resolve().relative_to(repo_root.resolve())
-    except ValueError:
-        return None
-    return target
-
-
-def load_document(path: Path) -> dict[str, Any]:
-    data = parse_document(path)
-    if not isinstance(data, dict):
-        raise ValueError("packet root must be a mapping")
-    return data
-
-
 def load_schema(path: Path = DEFAULT_SCHEMA_PATH) -> dict[str, Any]:
+    """The packet schema, refused unless it carries the timestamp and date shapes the time rules read."""
     with path.open(encoding="utf-8") as handle:
         schema = json.load(handle)
     if not isinstance(schema, dict):
         raise ValueError("schema root must be a JSON object")
+    schema_shape(schema, "timestamp")
+    schema_shape(schema, "date")
     return schema
 
 
-def load_lexicon_terms(path: Path) -> list[dict[str, Any]]:
-    with path.open(encoding="utf-8") as handle:
-        data = yaml.safe_load(handle)
-    terms = data.get("terms") if isinstance(data, dict) else None
-    if not isinstance(terms, list) or not terms:
+def schema_shape(schema: dict[str, Any], name: str) -> re.Pattern[str]:
+    """The compiled `$defs.<name>.pattern` of `schema`.
+
+    The date rules judge only a value this shape accepts, so a schema without it would switch every
+    time rule off without a word; such a schema is refused instead."""
+    defs = schema.get("$defs")
+    shape = defs.get(name) if isinstance(defs, dict) else None
+    pattern = shape.get("pattern") if isinstance(shape, dict) else None
+    if not isinstance(pattern, str):
         raise ValueError(
-            f"{path} carries no terms; a lexicon with nothing in it would silently disable a rule"
+            f"the schema has no $defs.{name}.pattern; the date rules read the {name} shape from it, "
+            "and without it they would check nothing"
         )
-    return terms
+    try:
+        return re.compile(pattern)
+    except re.error as exc:
+        raise ValueError(f"the schema's $defs.{name}.pattern is not a regular expression: {exc}") from exc
+
+
+def load_lexicon_terms(path: Path) -> list[dict[str, Any]]:
+    doc = safe_loader.load_document(path)
+    return lexicon_matcher.lexicon_terms_from_doc(doc)
 
 
 def blame_patterns(path: Path = BLAME_LEXICON_PATH) -> list[tuple[str, re.Pattern[str]]]:
-    return [(str(t["term"]), re.compile(str(t["pattern"]), re.IGNORECASE)) for t in load_lexicon_terms(path)]
-
-
-#: Who may open an action item before its verb, and the modal that hands them the work:
-#: "We will", "Platform team to", "The SRE practice must", "To". A subject is a pronoun or a phrase
-#: that ends in a group word, so "Add an alert to monitor X" does not read as "<subject> to monitor".
-VAGUE_SUBJECT = (
-    r"(?:we|they|i|(?:(?:the|our)\s+)?(?:[\w&/]+\s+){0,3}?(?:team|teams|squad|group|owner|owners|lead|leads|"
-    r"champion|champions|practice|function|sre|sres|ops|dba|dbas|engineering|platform|on\s?call|coe))"
-)
-VAGUE_MODAL = (
-    r"(?:will|shall|should|must|to|needs?\s+to|is\s+to|are\s+to|(?:is|are)\s+going\s+to|plans?\s+to|"
-    r"intends?\s+to|agreed\s+to)"
-)
-VAGUE_PREAMBLE = rf"(?:(?:{VAGUE_SUBJECT})\s+)?{VAGUE_MODAL}\s+(?:(?:also|then|further|first|jointly)\s+)?"
-#: Where a clause of an action item's first sentence starts.
-CLAUSE_BREAK = re.compile(r"[,;:]\s*|\s+-\s+")
-
-
-@dataclass(frozen=True)
-class VagueTerm:
-    """One vague-action lexicon entry, compiled: `opening` matches a clause that opens with one of
-    its forms; `satisfied_by`, when present, matches the concrete output its remediation names."""
-
-    term: str
-    opening: re.Pattern[str]
-    satisfied_by: re.Pattern[str] | None
+    return lexicon_matcher.blame_patterns_from_doc(safe_loader.load_document(path))
 
 
 def vague_action_patterns(path: Path = VAGUE_ACTION_LEXICON_PATH) -> list[VagueTerm]:
-    compiled = []
-    for entry in load_lexicon_terms(path):
-        forms = entry.get("forms") or [entry["term"]]
-        # Forms are read as the statement is: hyphens, dashes and spaces are one separator.
-        alternatives = "|".join(
-            r"\s+".join(re.escape(word) for word in SEPARATORS.split(str(form)) if word)
-            for form in [entry["term"], *forms]
-        )
-        satisfied = entry.get("satisfied_by")
-        compiled.append(
-            VagueTerm(
-                str(entry["term"]),
-                re.compile(rf"^\W*(?:{VAGUE_PREAMBLE})?(?:{alternatives})\b", re.IGNORECASE),
-                re.compile(str(satisfied), re.IGNORECASE) if satisfied else None,
-            )
-        )
-    return compiled
-
-
-def vague_opening(statement: str, vague: list[VagueTerm]) -> VagueTerm | None:
-    """The lexicon term that opens the statement, or any clause of its first sentence, or None."""
-    collapsed = lexicon_views(statement)[0].strip()
-    first_sentence = re.split(r"(?<=[.!?])\s+", collapsed, maxsplit=1)[0]
-    for clause in CLAUSE_BREAK.split(first_sentence):
-        for entry in vague:
-            if entry.opening.search(clause):
-                return entry
-    return None
+    return lexicon_matcher.vague_action_patterns_from_doc(safe_loader.load_document(path))
 
 
 def has_figure(text: str) -> bool:
     """True when `text` carries a digit that is a figure rather than part of an id, a date or a time."""
-    return DIGIT.search(NOT_A_FIGURE.sub(" ", text)) is not None
+    return DIGIT.search(NOT_A_FIGURE.sub(" ", fold(text))) is not None
 
 
 # ------------------------------------------------------------------------------------- helpers
@@ -509,10 +574,9 @@ def parse_timestamp(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        parsed = datetime.fromisoformat(value)
+        return verdict_v1.parse_rfc3339_timestamp(value, to_utc=False)
     except ValueError:
         return None
-    return parsed if parsed.tzinfo is not None else None
 
 
 def parse_date(value: Any) -> date | None:
@@ -541,7 +605,9 @@ KEY_TIMING_SPANS: dict[str, tuple[str, str]] = {
 def derive_key_timings(timestamps: dict[str, datetime]) -> dict[str, int]:
     """The deck's five timings, in whole minutes, from the five lifecycle instants."""
     return {
-        key: whole_minutes(timestamps[later], timestamps[earlier])
+        key: max(0, whole_minutes(timestamps[later], timestamps[earlier]))
+        if key == "time_to_remediate_minutes"
+        else whole_minutes(timestamps[later], timestamps[earlier])
         for key, (later, earlier) in KEY_TIMING_SPANS.items()
     }
 
@@ -549,29 +615,33 @@ def derive_key_timings(timestamps: dict[str, datetime]) -> dict[str, int]:
 def exact_key_timings(timestamps: dict[str, datetime]) -> dict[str, float]:
     """The same five timings in exact (fractional) minutes, so honest rounding can be told from error."""
     return {
-        key: (timestamps[later] - timestamps[earlier]).total_seconds() / 60
+        key: max(0.0, (timestamps[later] - timestamps[earlier]).total_seconds() / 60)
+        if key == "time_to_remediate_minutes"
+        else (timestamps[later] - timestamps[earlier]).total_seconds() / 60
         for key, (later, earlier) in KEY_TIMING_SPANS.items()
     }
 
 
 def core_text(value: str) -> str:
-    """`value` lower-cased and compared as a whole: whitespace collapsed, surrounding punctuation and a
-    leading article removed. An empty result means the value was nothing but punctuation."""
-    core = " ".join(unicodedata.normalize("NFKC", value).lower().split())
+    """`value` folded, lower-cased and compared as a whole: whitespace collapsed, surrounding
+    punctuation and a leading article removed. An empty result means the value was nothing but
+    punctuation."""
+    core = " ".join(fold(value).lower().split())
     core = core.strip(" .,:;!?'\"`*_-()[]{}<>@/\\\u2010\u2011\u2012\u2013\u2014\u2015\u2026")
     return re.sub(r"^(?:the|an?)\s+", "", core)
 
 
 def placeholder_mark(value: Any) -> str | None:
-    """The unfinished-text mark anywhere in `value`, or None."""
+    """The unfinished-text mark anywhere in `value`, folded, or None."""
     if not isinstance(value, str):
         return None
-    match = PLACEHOLDER_MARKS.search(value)
+    match = PLACEHOLDER_MARKS.search(fold(value))
     return match.group() if match else None
 
 
 def owner_placeholder(value: Any) -> str | None:
-    """Why `value` names nobody accountable (a placeholder, a bare role, nothing), or None."""
+    """Why `value` names nobody accountable (a placeholder, a bare role, a channel or a tool, nothing),
+    or None."""
     if not isinstance(value, str):
         return None
     mark = placeholder_mark(value)
@@ -580,7 +650,7 @@ def owner_placeholder(value: Any) -> str | None:
     core = core_text(value)
     if not core:
         return "nothing but punctuation"
-    if core in PLACEHOLDER_OWNERS or core in ROLE_WORDS:
+    if core in PLACEHOLDER_OWNERS or core in ROLE_WORDS or core in CHANNELS_AND_TOOLS:
         return core
     leading = LEADING_PLACEHOLDER.match(core)
     return leading.group() if leading else None
@@ -601,20 +671,6 @@ def evidence_placeholder(value: Any) -> str | None:
     if not core:
         return "nothing but punctuation"
     return core if core in EVIDENCE_PLACEHOLDERS else None
-
-
-def lexicon_views(text: str) -> tuple[str, str]:
-    """`text` as the blame lexicon reads it, twice: with separators collapsed to one space
-    ("Human-error" -> "Human error") and with in-word separators removed ("care-lessly" ->
-    "carelessly"). Both are Unicode-folded, stripped of invisible characters and lookalikes."""
-    folded = INVISIBLE.sub("", unicodedata.normalize("NFKC", text)).translate(CONFUSABLES)
-    return SEPARATORS.sub(" ", folded), SEPARATORS.sub(" ", INTRAWORD.sub("", folded))
-
-
-def blame_terms_in(text: str, patterns: list[tuple[str, re.Pattern[str]]]) -> list[str]:
-    """Every lexicon term found in either view of `text`."""
-    views = lexicon_views(text)
-    return [term for term, pattern in patterns if any(pattern.search(view) for view in views)]
 
 
 def iter_strings(node: Any, path: str = "$"):
@@ -638,6 +694,16 @@ def mapping(value: object) -> dict[str, Any]:
 def sequence(value: object) -> list[Any]:
     """`value` when it is a list, else an empty one; the list twin of `mapping`."""
     return value if isinstance(value, list) else []
+
+
+def strings_at(items: Any, key: str) -> set[str]:
+    """The string values of `key` across the mappings in `items`. A value of any other type names
+    nothing a rule could match, and the schema reports it."""
+    return {
+        value
+        for item in sequence(items)
+        if isinstance(item, dict) and isinstance(value := item.get(key), str)
+    }
 
 
 def ids_of(items: Any) -> list[str]:
@@ -693,39 +759,54 @@ def validate_unique_ids(packet: dict[str, Any], out: Findings) -> None:
     }
     for path, ids in collections.items():
         seen: set[str] = set()
+        first_spelling: dict[str, str] = {}
         for identifier in ids:
             if identifier in seen:
                 out.rule("PIR-ID-DUPLICATE", f"{identifier} appears more than once", path)
+            spelling = first_spelling.setdefault(LEADING_ZEROS.sub("", identifier), identifier)
+            if spelling != identifier and identifier not in seen:
+                out.rule(
+                    "PIR-ID-AMBIGUOUS",
+                    f"{identifier} and {spelling} differ only by leading zeros, so a reference to either is "
+                    "ambiguous; number the items one way",
+                    path,
+                )
             seen.add(identifier)
 
 
+def _pir_owner_message(reason: str) -> str:
+    return f"pir_owner names nobody accountable ({reason!r}); the product owner owns and presents the PIR"
+
+
+def _item_owner_message(item_id: object, reason: str) -> str:
+    return f"{item_id} has no accountable owner ({reason!r}); name the person or team who agreed to it"
+
+
+def _question_owner_message(question_id: object, reason: str) -> str:
+    return f"{question_id} has no accountable owner for its answer ({reason!r})"
+
+
+def owner_fields(packet: dict[str, Any]) -> Iterator[tuple[str, Any, Callable[[str], str]]]:
+    """Every field that names who is accountable: (path, value, the message for a placeholder given
+    its reason)."""
+    control = mapping(packet.get("document_control"))
+    if "pir_owner" in control:
+        yield "$.document_control.pir_owner", control.get("pir_owner"), _pir_owner_message
+    for index, item in enumerate(sequence(packet.get("action_items"))):
+        if isinstance(item, dict):
+            message = functools.partial(_item_owner_message, item.get("id", "<no id>"))
+            yield f"$.action_items[{index}].owner", item.get("owner"), message
+    for index, question in enumerate(sequence(mapping(packet.get("review")).get("open_questions"))):
+        if isinstance(question, dict):
+            message = functools.partial(_question_owner_message, question.get("id", "<no id>"))
+            yield f"$.review.open_questions[{index}].owner", question.get("owner"), message
+
+
 def validate_owners(packet: dict[str, Any], out: Findings) -> None:
-    control = packet.get("document_control")
-    reason = owner_placeholder(control.get("pir_owner")) if isinstance(control, dict) else None
-    if reason:
-        out.rule(
-            "PIR-OWNER-PLACEHOLDER",
-            f"pir_owner names nobody accountable ({reason!r}); the product owner owns and presents the PIR",
-            "$.document_control.pir_owner",
-        )
-    for index, item in enumerate(packet.get("action_items") or []):
-        reason = owner_placeholder(item.get("owner")) if isinstance(item, dict) else None
+    for path, value, message in owner_fields(packet):
+        reason = owner_placeholder(value)
         if reason:
-            out.rule(
-                "PIR-OWNER-PLACEHOLDER",
-                f"{item.get('id', '<no id>')} has no accountable owner ({reason!r}); name the person or team who agreed to it",
-                f"$.action_items[{index}].owner",
-            )
-    review = packet.get("review")
-    if isinstance(review, dict):
-        for index, question in enumerate(review.get("open_questions") or []):
-            reason = owner_placeholder(question.get("owner")) if isinstance(question, dict) else None
-            if reason:
-                out.rule(
-                    "PIR-OWNER-PLACEHOLDER",
-                    f"{question.get('id', '<no id>')} has no accountable owner for its answer ({reason!r})",
-                    f"$.review.open_questions[{index}].owner",
-                )
+            out.rule("PIR-OWNER-PLACEHOLDER", message(reason), path)
 
 
 def date_fields(packet: dict[str, Any]):
@@ -757,9 +838,7 @@ def validate_dates(packet: dict[str, Any], schema: dict[str, Any], out: Findings
     The schema bounds digit counts only; without this rule such a value parsed to nothing and every
     time rule (order, declared timings, due dates, anchors) would be silently skipped.
     """
-    shapes = schema.get("$defs", {}) if isinstance(schema.get("$defs"), dict) else {}
-    timestamp_shape = re.compile(str(shapes.get("timestamp", {}).get("pattern", "^$")))
-    date_shape = re.compile(str(shapes.get("date", {}).get("pattern", "^$")))
+    timestamp_shape, date_shape = schema_shape(schema, "timestamp"), schema_shape(schema, "date")
     for path, value, is_timestamp in date_fields(packet):
         if not isinstance(value, str):
             continue
@@ -810,6 +889,33 @@ def validate_evidence(packet: dict[str, Any], out: Findings) -> None:
             )
 
 
+def answer_fields(packet: dict[str, Any]):
+    """Every open question's answer: (path, value). An open question has no answer yet in a draft,
+    and once the packet is published PIR-PUBLISHED-OPEN-QUESTION holds it."""
+    for index, question in enumerate(sequence(mapping(packet.get("review")).get("open_questions"))):
+        if isinstance(question, dict):
+            yield f"$.review.open_questions[{index}].answer", question.get("answer")
+
+
+def validate_placeholder_text(packet: dict[str, Any], out: Findings) -> None:
+    """Unfinished text anywhere in the packet: a HUMAN_CONFIRM or ASSESSOR_JUDGEMENT_REQUIRED left in,
+    TBD and its kin, `??`, "to be determined". The marks are `placeholder_mark`'s, the same the owner
+    and evidence rules use; the fields those rules and the open-question rule already judge are left
+    to them, so one gap is asked about once."""
+    judged = {path for path, _, _ in owner_fields(packet)}
+    judged |= {path for path, _ in evidence_fields(packet)}
+    judged |= {path for path, _ in answer_fields(packet)}
+    for path, value in iter_strings(packet):
+        mark = placeholder_mark(value) if path not in judged else None
+        if mark:
+            out.rule(
+                "PIR-PLACEHOLDER-TEXT",
+                f"placeholder text ({mark!r}) stands where content belongs; replace it with what a source "
+                "or a named person says, or leave the field out so the gap is asked about",
+                path,
+            )
+
+
 # ------------------------------------------------------------------------- document control
 
 
@@ -828,22 +934,57 @@ def lifecycle_timestamps(packet: dict[str, Any]) -> dict[str, datetime] | None:
     return result
 
 
+RESTORATION_TIME_ORDER: tuple[str, ...] = (
+    "impact_start",
+    "detected_at",
+    "mitigated_at",
+    "resolved_at",
+)
+DIAGNOSIS_TIME_ORDER: tuple[str, ...] = (
+    "detected_at",
+    "cause_confirmed_at",
+    "resolved_at",
+)
+
+
 def validate_time_order(timestamps: dict[str, datetime], out: Findings) -> None:
-    order = ("impact_start", "detected_at", "cause_confirmed_at", "mitigated_at", "resolved_at")
-    for earlier, later in itertools.pairwise(order):
-        if timestamps[later] < timestamps[earlier]:
-            out.rule(
-                "PIR-TIME-ORDER",
-                f"{later} ({timestamps[later].isoformat()}) is before {earlier} ({timestamps[earlier].isoformat()})",
-                f"$.document_control.timestamps.{later}",
-            )
-    if timestamps["resolved_at"] == timestamps["impact_start"]:
+    seen_pairs: set[tuple[str, str]] = set()
+    for chain in (RESTORATION_TIME_ORDER, DIAGNOSIS_TIME_ORDER):
+        for earlier, later in itertools.pairwise(chain):
+            if (earlier, later) in seen_pairs:
+                continue
+            seen_pairs.add((earlier, later))
+            if timestamps[later] < timestamps[earlier]:
+                out.rule(
+                    "PIR-TIME-ORDER",
+                    f"{later} ({timestamps[later].isoformat()}) is before {earlier} ({timestamps[earlier].isoformat()})",
+                    f"$.document_control.timestamps.{later}",
+                )
+    if collapsed(timestamps):
         out.rule(
             "PIR-TIMESTAMPS-COLLAPSED",
-            f"every lifecycle instant is {timestamps['impact_start'].isoformat()}: the incident has no duration, so every "
-            f"timing is 0 and no time rule can see the incident; record when each instant actually happened",
+            f"the lifecycle runs from {timestamps['impact_start'].isoformat()} to {timestamps['resolved_at'].isoformat()}, "
+            f"under a minute: the incident has no duration, so every timing is 0 and no time rule can see the "
+            f"incident; record when each instant actually happened",
             "$.document_control.timestamps",
         )
+        return
+    zeros = [key for key, minutes in derive_key_timings(timestamps).items() if minutes == 0]
+    if len(zeros) >= ZERO_TIMINGS_MINIMUM and timestamps["resolved_at"] >= timestamps["impact_start"]:
+        out.rule(
+            "PIR-TIMINGS-ZERO",
+            f"{len(zeros)} of the five timings are 0 minutes ({', '.join(zeros)}): a near miss with no customer "
+            f"impact is legitimate, and the customer impact says so; otherwise record when each instant actually "
+            f"happened",
+            "$.document_control.timestamps",
+        )
+
+
+def collapsed(timestamps: dict[str, datetime]) -> bool:
+    """Whether the incident resolved within a minute of its impact starting (and not before it, which
+    is PIR-TIME-ORDER's)."""
+    span = timestamps["resolved_at"] - timestamps["impact_start"]
+    return timedelta(0) <= span < COLLAPSED_SPAN
 
 
 def validate_declared_timings(packet: dict[str, Any], timestamps: dict[str, datetime], out: Findings) -> None:
@@ -1020,7 +1161,7 @@ def validate_metrics(packet: dict[str, Any], out: Findings) -> None:
             continue
         for field in ("metric", "normal_baseline", "during_incident"):
             value = row.get(field)
-            if isinstance(value, str) and AVERAGE_WORDS.search(value):
+            if isinstance(value, str) and AVERAGE_WORDS.search(fold(value)):
                 out.rule(
                     "PIR-METRIC-AVERAGE",
                     f"metric summary row {index} uses an average in '{field}'; averages hide the shape of the failure, use the most granular metric available",
@@ -1040,11 +1181,11 @@ def validate_customer_impact(packet: dict[str, Any], out: Findings) -> None:
         stated = how_many.strip()
         if stated.lower().startswith(NOT_DETERMINED):
             # The escape hatch needs its reason: "not determined: n/a" says nothing.
-            why = stated[len(NOT_DETERMINED) :]
-            if evidence_placeholder(why):
+            reason = missing_reason(stated[len(NOT_DETERMINED) :])
+            if reason:
                 out.rule(
                     "PIR-IMPACT-QUANTIFIED",
-                    f"how_many is 'not determined' without a reason ({evidence_placeholder(why)!r}); say why it could not be counted",
+                    f"how_many is 'not determined' without a reason ({reason}); say here why it could not be counted",
                     "$.customer_impact.how_many",
                 )
         elif not has_figure(stated):
@@ -1054,12 +1195,30 @@ def validate_customer_impact(packet: dict[str, Any], out: Findings) -> None:
                 "$.customer_impact.how_many",
             )
     duration = impact.get("duration")
-    if isinstance(duration, str) and not DIGIT.search(duration):
+    if isinstance(duration, str) and not has_figure(duration):
         out.rule(
             "PIR-IMPACT-DURATION",
-            "duration carries no number; state the impact window in minutes or hours",
+            "duration carries no number (digits in an id, a date or a time of day do not count); state the "
+            "impact window in minutes or hours",
             "$.customer_impact.duration",
         )
+
+
+def missing_reason(why: str) -> str | None:
+    """Why a 'not determined:' reason gives none, or None. A placeholder or a stock phrase gives none,
+    and so does a reference alone: "Q-001" is only where a reason might be, and "see Q-001" is the
+    list's "see above" with an id for "above"."""
+    stock = evidence_placeholder(why)
+    if stock:
+        return repr(stock)
+    why = fold(why)
+    references = ID_TOKEN.findall(why)
+    if references and (
+        evidence_placeholder(ID_TOKEN.sub(" ", why))
+        or evidence_placeholder(PUNCTUATION_RUN.sub(" ", ID_TOKEN.sub(" above ", why)))
+    ):
+        return f"only a reference to {', '.join(references)}"
+    return None
 
 
 # ---------------------------------------------------------------------------- response analysis
@@ -1071,7 +1230,7 @@ def validate_response_analysis(packet: dict[str, Any], out: Findings) -> set[str
     if not isinstance(analysis, dict):
         return set()
     missed = analysis.get("missed")
-    areas = {m.get("area") for m in missed if isinstance(m, dict)} if isinstance(missed, list) else set()
+    areas = strings_at(missed, "area")
     for area in REQUIRED_MISSED_AREAS:
         if area not in areas:
             out.rule(
@@ -1098,7 +1257,7 @@ def validate_five_whys(packet: dict[str, Any], channels: set[str], out: Findings
     if not isinstance(chains, list):
         return set()
     dict_chains = [c for c in chains if isinstance(c, dict)]
-    chained_channels = {c.get("channel") for c in dict_chains}
+    chained_channels = strings_at(dict_chains, "channel")
     for channel in sorted(channels):
         if channel not in chained_channels:
             out.rule(
@@ -1115,7 +1274,7 @@ def validate_five_whys(packet: dict[str, Any], channels: set[str], out: Findings
                 f"$.five_whys[{index}].channel",
             )
 
-    kinds = {c.get("kind") for c in dict_chains}
+    kinds = strings_at(dict_chains, "kind")
     for kind in REQUIRED_CHAIN_KINDS:
         if kind not in kinds:
             out.rule(
@@ -1289,9 +1448,20 @@ def validate_action_items(
             continue
         item_id = item.get("id", "<no id>")
         statement = item.get("statement")
-        entry = vague_opening(statement, vague) if isinstance(statement, str) else None
-        if entry is not None and isinstance(statement, str):
-            if entry.satisfied_by is not None and entry.satisfied_by.search(statement):
+        for opening in vague_openings(statement, vague) if isinstance(statement, str) else []:
+            entry = opening.term
+            # The output must be named in the sentence the verb opens, not stuffed into another.
+            satisfied = (
+                entry.satisfied_by is not None and entry.satisfied_by.search(opening.sentence) is not None
+            )
+            if opening.later:
+                if not satisfied:
+                    out.rule(
+                        "PIR-AI-VAGUE-LATER-SENTENCE",
+                        f"a later sentence of {item_id} opens with '{entry.term}', which has no done state; name the output, where it lands and the decision it feeds, or confirm the first sentence is the task",
+                        f"$.action_items[{index}].statement",
+                    )
+            elif satisfied:
                 out.rule(
                     "PIR-AI-VAGUE",
                     f"{item_id} opens with '{entry.term}' but names the output its remediation asks for; confirm that output is what marks it done",
@@ -1331,12 +1501,13 @@ def validate_action_items(
 # --------------------------------------------------------------------------------------- review
 
 
-def validate_review(packet: dict[str, Any], out: Findings) -> None:
+def validate_review(packet: dict[str, Any], timestamps: dict[str, datetime] | None, out: Findings) -> None:
     review = packet.get("review")
     status = packet.get("status")
     if not isinstance(review, dict):
         return
-    stages = {s.get("stage") for s in review.get("stages") or [] if isinstance(s, dict)}
+    validate_stage_dates(review, timestamps, out)
+    stages = strings_at(review.get("stages"), "stage")
     if status == "in_go_review" and "team" not in stages:
         out.rule(
             "PIR-GO-REVIEW-NO-TEAM",
@@ -1362,6 +1533,42 @@ def validate_review(packet: dict[str, Any], out: Findings) -> None:
                 )
 
 
+def validate_stage_dates(
+    review: dict[str, Any], timestamps: dict[str, datetime] | None, out: Findings
+) -> None:
+    """A review reads a written PIR, so none is dated before the incident was mitigated (an error), and
+    the stages run in order: a GO review dated before the team review, or an executive GO before the
+    GO, is a warning."""
+    dated: list[tuple[int, str, date]] = []
+    for index, stage in enumerate(sequence(review.get("stages"))):
+        day = parse_date(stage.get("date")) if isinstance(stage, dict) else None
+        if day is None:
+            continue  # PIR-SCHEMA or PIR-DATE-INVALID has reported it
+        kind = str(stage.get("stage"))
+        dated.append((index, kind, day))
+        if timestamps is not None and day < (mitigated := timestamps["mitigated_at"].date()):
+            out.rule(
+                "PIR-REVIEW-BEFORE-MITIGATION",
+                f"the {kind} review is dated {day}, before the incident was mitigated ({mitigated}); record the "
+                "date it actually happened",
+                f"$.review.stages[{index}].date",
+            )
+    earliest: dict[str, date] = {}
+    for _, kind, day in dated:
+        earliest[kind] = min(day, earliest.get(kind, day))
+    for index, kind, day in dated:
+        if kind not in REVIEW_STAGE_ORDER:
+            continue
+        for before in REVIEW_STAGE_ORDER[: REVIEW_STAGE_ORDER.index(kind)]:
+            if before in earliest and day < earliest[before]:
+                out.rule(
+                    "PIR-REVIEW-STAGE-ORDER",
+                    f"the {kind} review ({day}) is dated before the {before} review ({earliest[before]}); reviews "
+                    "run in order, team then GO then executive GO",
+                    f"$.review.stages[{index}].date",
+                )
+
+
 # ----------------------------------------------------------------------------------- orchestration
 
 
@@ -1378,6 +1585,7 @@ def validate_packet(
     validate_owners(packet, out)
     validate_dates(packet, schema, out)
     validate_evidence(packet, out)
+    validate_placeholder_text(packet, out)
 
     timestamps = lifecycle_timestamps(packet)
     if timestamps is not None:
@@ -1392,19 +1600,92 @@ def validate_packet(
     root_causes = validate_five_whys(packet, channels, out)
     validate_traceability(packet, root_causes, out)
     validate_action_items(packet, timestamps, out, vague)
-    validate_review(packet, out)
+    validate_review(packet, timestamps, out)
     return out
 
 
-def gap_report_entry(path: Path, packet: dict[str, Any] | None, findings: Findings) -> dict[str, Any]:
-    return {
-        "packet": str(path),
-        "id": packet.get("id") if isinstance(packet, dict) else None,
-        "status": "FAIL" if findings.errors else "PASS",
-        "error_count": len(findings.errors),
-        "warning_count": len(findings.warnings),
-        "findings": [asdict(f) for f in findings.items],
+def _non_blank_str(value: Any) -> str | None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    return None
+
+
+def _subject_id_of(packet: dict[str, Any] | None) -> str | None:
+    if not isinstance(packet, dict):
+        return None
+    control = packet.get("document_control")
+    if not isinstance(control, dict):
+        return None
+    return _non_blank_str(control.get("incident_id"))
+
+
+def _packet_extensions(packet: dict[str, Any] | None, *, warnings_as_errors: bool) -> dict[str, Any]:
+    raw_control = packet.get("document_control") if isinstance(packet, dict) else None
+    control: dict[str, Any] = raw_control if isinstance(raw_control, dict) else {}
+    raw_repeat = control.get("repeat_incident")
+    extensions: dict[str, Any] = {
+        "pir_id": _non_blank_str(packet.get("id")) if isinstance(packet, dict) else None,
+        "packet_status": _non_blank_str(packet.get("status")) if isinstance(packet, dict) else None,
+        "severity": _non_blank_str(control.get("severity")),
+        "repeat_incident": raw_repeat if isinstance(raw_repeat, bool) else None,
     }
+    if warnings_as_errors:
+        extensions["warnings_as_errors"] = True
+    return extensions
+
+
+def _finding_to_verdict_v1(finding: Finding) -> dict[str, Any]:
+    return {
+        "rule_id": finding.rule,
+        "severity": "BLOCKER" if finding.severity == ERROR else "WARNING",
+        "section": finding.section,
+        "path": finding.path,
+        "source_line": None,
+        "message": finding.message,
+        "remediation": None,
+    }
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        tmp_path.replace(path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def gap_report_entry(
+    path: Path,
+    packet: dict[str, Any] | None,
+    findings: Findings,
+    *,
+    failing: bool,
+    subject_sha256: str | None = None,
+    run_context: dict[str, Any] | None = None,
+    warnings_as_errors: bool = False,
+    rules_evaluated: int | None = None,
+) -> dict[str, Any]:
+    """One packet's `verdict-v1` entry; `failing` is the verdict the exit code gave it."""
+    ctx = run_context if run_context is not None else verdict_v1.build_run_context(tool_version=TOOL_VERSION)
+    return verdict_v1.build_verdict_envelope(
+        assessor="pir",
+        subject_id=_subject_id_of(packet),
+        subject_path=path,
+        subject_sha256=subject_sha256,
+        status="FAIL" if failing else "PASS",
+        classification="STANDARD",
+        rules_declared=len(RULES),
+        rules_evaluated=len(RULES) if rules_evaluated is None else rules_evaluated,
+        findings=[_finding_to_verdict_v1(f) for f in findings.items],
+        run_context=ctx,
+        extensions=_packet_extensions(packet, warnings_as_errors=warnings_as_errors),
+    )
 
 
 def validate_path(
@@ -1413,32 +1694,106 @@ def validate_path(
     blame: list[tuple[str, re.Pattern[str]]],
     vague: list[VagueTerm],
     warnings_as_errors: bool,
+    *,
+    catalog_sha256: str | None = None,
+    correlation_id: str | None = None,
+    trigger_source: str | None = None,
+    output_format: str = "summary",
 ) -> tuple[int, dict[str, Any]]:
+    started = time.monotonic()
+
+    def _ctx() -> dict[str, Any]:
+        return verdict_v1.build_run_context(
+            tool_version=TOOL_VERSION,
+            correlation_id=correlation_id,
+            trigger_source=trigger_source,
+            catalog_sha256=catalog_sha256,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )
+
     print(f"VALIDATING {path}", file=sys.stderr)
     try:
-        packet = load_document(path)
+        packet, raw_bytes, _ = safe_loader.load_document_with_raw(path)
     except OSError as exc:
         # Missing, unreadable or a directory: nothing was validated, so this is exit 2, not a gap.
-        findings = Findings()
-        findings.rule("PIR-SCHEMA", f"packet cannot be opened: {exc}")
         print(f"ERROR {path} cannot be opened, so nothing was validated: {exc}", file=sys.stderr)
-        return 2, gap_report_entry(path, None, findings)
+        return 2, verdict_v1.build_error_envelope(
+            assessor="pir",
+            classification="STANDARD",
+            error_code="IO_ERROR",
+            error_message=f"packet cannot be opened: {exc}",
+            run_context=_ctx(),
+            subject_id=None,
+            subject_path=path,
+            subject_sha256=None,
+        )
     except (ValueError, yaml.YAMLError) as exc:
+        safe_msg = safe_loader.format_safe_parse_error(exc)
         findings = Findings()
-        findings.rule("PIR-SCHEMA", f"packet could not be read: {exc}")
-        print(f"FAIL {path}\n  - {findings.items[0].render()}", file=sys.stderr)
-        return 1, gap_report_entry(path, None, findings)
+        findings.rule("PIR-SCHEMA", f"packet could not be read: {safe_msg}", "$")
+        if output_format == "summary":
+            print(f"FAIL {path}\n  - {findings.items[0].render()}")
+        return 1, gap_report_entry(
+            path,
+            None,
+            findings,
+            failing=True,
+            subject_sha256=None,
+            run_context=_ctx(),
+            warnings_as_errors=warnings_as_errors,
+            rules_evaluated=0,
+        )
 
-    findings = validate_packet(packet, schema, blame, vague)
+    subject_sha256 = verdict_v1.compute_subject_sha256(raw_bytes)
+    try:
+        findings = validate_packet(packet, schema, blame, vague)
+    except Exception as exc:  # the CLI's boundary: one packet's fault must not hide the others
+        fault = validator_fault(path, exc)
+        return 2, verdict_v1.build_error_envelope(
+            assessor="pir",
+            classification="STANDARD",
+            error_code="INTERNAL_ERROR",
+            error_message=fault,
+            run_context=_ctx(),
+            subject_id=_subject_id_of(packet),
+            subject_path=path,
+            subject_sha256=subject_sha256,
+        )
     failing = bool(findings.errors) or (warnings_as_errors and bool(findings.warnings))
-    verdict = "FAIL" if failing else "PASS"
-    suffix = f" ({len(findings.warnings)} warning(s))" if findings.warnings and not failing else ""
-    print(f"{verdict} {path}{suffix}", file=sys.stderr)
-    for finding in findings.errors:
-        print(f"  - {finding.render()}", file=sys.stderr)
-    for finding in findings.warnings:
-        print(f"  - warning {finding.render()}", file=sys.stderr)
-    return (1 if failing else 0), gap_report_entry(path, packet, findings)
+    if output_format == "summary":
+        verdict = "FAIL" if failing else "PASS"
+        suffix = f" ({len(findings.warnings)} warning(s))" if findings.warnings and not failing else ""
+        print(f"{verdict} {path}{suffix}")
+        for finding in findings.errors:
+            print(f"  - {finding.render()}")
+        for finding in findings.warnings:
+            print(f"  - warning {finding.render()}")
+    return (
+        1 if failing else 0,
+        gap_report_entry(
+            path,
+            packet,
+            findings,
+            failing=failing,
+            subject_sha256=subject_sha256,
+            run_context=_ctx(),
+            warnings_as_errors=warnings_as_errors,
+            rules_evaluated=len(RULES),
+        ),
+    )
+
+
+def validator_fault(path: Path, exc: Exception) -> str:
+    """Report a validator that failed part-way through `path`, on stderr, and return the reason.
+
+    Its findings so far are incomplete, so nothing may be read into them: the caller exits 2, as for a
+    file that cannot be opened. This is a fault in the tool, not a gap in the artifact."""
+    reason = (
+        f"the validator failed on this file ({type(exc).__name__}: {exc}), so its findings are incomplete; "
+        "this is a fault in the validator, not a gap in the artifact"
+    )
+    print(f"ERROR {path}: {reason}", file=sys.stderr)
+    return reason
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -1451,30 +1806,136 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--gap-report", help="Write a JSON gap report covering every packet validated to this path."
     )
     parser.add_argument("--warnings-as-errors", action="store_true", help="Exit non-zero on warnings too.")
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--format",
+        choices=["summary", "json"],
+        default="summary",
+        help="Stdout format: human summary (default) or compact verdict-v1 JSONL.",
+    )
+    parser.add_argument("--correlation-id", default=None, help="Optional correlation identifier.")
+    parser.add_argument(
+        "--trigger-source",
+        default=None,
+        help="Execution trigger source (interactive, automated, scheduled, or ci).",
+    )
+    args = parser.parse_args(argv)
+    try:
+        verdict_v1.build_run_context(tool_version=TOOL_VERSION, trigger_source=args.trigger_source)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
 
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    schema_path = Path(args.schema)
+    packet_paths = [Path(raw) for raw in args.paths]
+
+    gap_report_path: Path | None = Path(args.gap_report) if args.gap_report else None
+    if gap_report_path is not None:
+        try:
+            verdict_v1.validate_output_path(
+                gap_report_path,
+                protected_paths=[*packet_paths, schema_path],
+            )
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            if args.format == "json":
+                ctx = verdict_v1.build_run_context(
+                    tool_version=TOOL_VERSION,
+                    correlation_id=args.correlation_id,
+                    trigger_source=args.trigger_source,
+                    catalog_sha256=None,
+                )
+                err_env = verdict_v1.build_error_envelope(
+                    assessor="pir",
+                    classification="STANDARD",
+                    error_code="INVALID_ARGUMENTS",
+                    error_message=str(exc),
+                    run_context=ctx,
+                    subject_id=None,
+                    subject_path=None,
+                    subject_sha256=None,
+                )
+                sys.stdout.write(verdict_v1.dumps_verdict(err_env, indent=None))
+            return 2
+
     try:
-        schema = load_schema(Path(args.schema))
+        schema = load_schema(schema_path)
         blame = blame_patterns()
         vague = vague_action_patterns()
+        catalog_sha256 = verdict_v1.compute_catalog_sha256(
+            [BLAME_LEXICON_PATH, VAGUE_ACTION_LEXICON_PATH, schema_path],
+            REPO_ROOT,
+        )
     except (OSError, ValueError, json.JSONDecodeError, yaml.YAMLError, KeyError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        if args.format == "json":
+            ctx = verdict_v1.build_run_context(
+                tool_version=TOOL_VERSION,
+                correlation_id=args.correlation_id,
+                trigger_source=args.trigger_source,
+                catalog_sha256=None,
+            )
+            err_env = verdict_v1.build_error_envelope(
+                assessor="pir",
+                classification="STANDARD",
+                error_code="SCHEMA_OR_CATALOG_ERROR",
+                error_message=str(exc),
+                run_context=ctx,
+                subject_id=None,
+                subject_path=None,
+                subject_sha256=None,
+            )
+            sys.stdout.write(verdict_v1.dumps_verdict(err_env, indent=None))
         return 2
 
     exit_code = 0
     entries: list[dict[str, Any]] = []
-    for raw in args.paths:
-        code, entry = validate_path(Path(raw), schema, blame, vague, args.warnings_as_errors)
+    for path in packet_paths:
+        code, entry = validate_path(
+            path,
+            schema,
+            blame,
+            vague,
+            args.warnings_as_errors,
+            catalog_sha256=catalog_sha256,
+            correlation_id=args.correlation_id,
+            trigger_source=args.trigger_source,
+            output_format=args.format,
+        )
         exit_code = max(exit_code, code)
         entries.append(entry)
 
-    if args.gap_report:
-        report = {"generated_by": "tools/validate_pir.py", "packets": entries}
-        Path(args.gap_report).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        print(f"gap report written to {args.gap_report}", file=sys.stderr)
+    if gap_report_path is not None:
+        try:
+            _atomic_write_text(gap_report_path, json.dumps(entries, indent=2, allow_nan=False) + "\n")
+        except OSError as exc:
+            print(f"ERROR: cannot write gap report {gap_report_path}: {exc}", file=sys.stderr)
+            if args.format == "json":
+                ctx = verdict_v1.build_run_context(
+                    tool_version=TOOL_VERSION,
+                    correlation_id=args.correlation_id,
+                    trigger_source=args.trigger_source,
+                    catalog_sha256=catalog_sha256,
+                )
+                err_env = verdict_v1.build_error_envelope(
+                    assessor="pir",
+                    classification="STANDARD",
+                    error_code="IO_ERROR",
+                    error_message=f"cannot write gap report: {exc}",
+                    run_context=ctx,
+                    subject_id=None,
+                    subject_path=None,
+                    subject_sha256=None,
+                )
+                sys.stdout.write(verdict_v1.dumps_verdict(err_env, indent=None))
+            return 2
+        print(f"gap report written to {gap_report_path}", file=sys.stderr)
+
+    if args.format == "json":
+        for entry in entries:
+            sys.stdout.write(verdict_v1.dumps_verdict(entry, indent=None))
     return exit_code
 
 

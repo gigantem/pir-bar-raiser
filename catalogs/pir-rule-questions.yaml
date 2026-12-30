@@ -30,6 +30,12 @@ rules:
     ask: Two items share this identifier. Which is which, and what id should the second carry?
     answer_shape: Distinct ids, with every reference to them updated to match.
     applies_to: the item named in the finding and every field that references it
+  - id: PIR-ID-AMBIGUOUS
+    ask: >-
+      Two items' ids differ only by leading zeros (AI-01 and AI-1), so a reference to one could mean
+      the other. Which numbering is right?
+    answer_shape: One numbering for the items, with every reference to them updated to match.
+    applies_to: the items named in the finding and every field that references them
   - id: PIR-OWNER-PLACEHOLDER
     ask: >-
       This accountability field names nobody. Which person or team has agreed to own it?
@@ -51,6 +57,14 @@ rules:
       A specific source (a dashboard and panel, a log query, a ticket, a decision log entry), or
       for an effect, the mechanism by which it prevents recurrence.
     applies_to: the evidence or effect field named in the finding
+  - id: PIR-PLACEHOLDER-TEXT
+    ask: >-
+      This field still holds placeholder text. What does it actually say, and which source or
+      person does that come from?
+    answer_shape: >-
+      The content itself, from a source or from a named person who said it; if nobody knows yet,
+      the field is left out and the gap stays open as a question.
+    applies_to: the field named in the finding
   # ------------------------------------------------------------------ document control
   - id: PIR-TIME-ORDER
     ask: >-
@@ -62,7 +76,7 @@ rules:
     applies_to: document_control.timestamps
   - id: PIR-TIMESTAMPS-COLLAPSED
     ask: >-
-      Every lifecycle time is the same instant, so the incident has no duration on paper. When did
+      The lifecycle lasts under a minute, so the incident has no duration on paper. When did
       impact start, when was it detected, when was the cause confirmed, and when was it mitigated
       and resolved?
     answer_shape: >-
@@ -77,6 +91,15 @@ rules:
       Either a corrected timestamp or the derived value. Time to detect, know, remediate, impact
       and resolve are all derived from the five timestamps, so the timestamps win.
     applies_to: key_timings or document_control.timestamps
+  - id: PIR-TIMINGS-ZERO
+    ask: >-
+      Three or more of the timings are 0 minutes. Was this a near miss, with no customer impact? If
+      not, when did impact start, when was it detected, when was the cause confirmed, and when was it
+      mitigated?
+    answer_shape: >-
+      Either the confirmation that customers were not affected, recorded in the customer impact, or
+      the lifecycle timestamps with the record each was read from.
+    applies_to: document_control.timestamps and customer_impact
   - id: PIR-DUE-DRAFT-LATE
     ask: >-
       The draft is due later than the deck's two to three business days after mitigation. Is
@@ -179,7 +202,9 @@ rules:
     applies_to: customer_impact.how_many and customer_impact.how_counted
   - id: PIR-IMPACT-DURATION
     ask: For how long were customers affected?
-    answer_shape: Minutes or hours, with the start and end times.
+    answer_shape: >-
+      Minutes or hours, with the start and end times. A window of times alone ("09:12 to 10:26") or an
+      id ("see FIG-1") is not a duration.
     applies_to: customer_impact.duration
   # ------------------------------------------------------------------ response analysis
   - id: PIR-MISSED-AREAS
@@ -313,6 +338,15 @@ rules:
       This action item has no done state. What will exist or be true when it is complete?
     answer_shape: A statement someone other than the owner could verify as done.
     applies_to: action_items[n].statement
+  - id: PIR-AI-VAGUE-LATER-SENTENCE
+    ask: >-
+      A later sentence of this action item opens with a verb that has no done state. Is the first
+      sentence the task, or is this the real work? If it is, what will exist or be true when it is
+      complete?
+    answer_shape: >-
+      Either the first sentence confirmed as the verifiable task, or the statement rewritten so the
+      work opens it and names its output, where that lands and the decision it feeds.
+    applies_to: action_items[n].statement
   - id: PIR-AI-NOT-AGREED
     ask: >-
       Has the owner agreed to this action item? If not, who will ask them, and by when?
@@ -339,6 +373,18 @@ rules:
       who reviewed by role, and what changed as a result?
     answer_shape: A review stage of kind team with reviewer, date and outcome.
     applies_to: review.stages
+  - id: PIR-REVIEW-BEFORE-MITIGATION
+    ask: >-
+      This review is dated before the incident was mitigated, so before there was a PIR to review.
+      When did the review actually happen?
+    answer_shape: The date the review was held, from its invitation, minutes or recording.
+    applies_to: review.stages[n].date
+  - id: PIR-REVIEW-STAGE-ORDER
+    ask: >-
+      This review is dated before the stage that comes ahead of it (GO before the team review, or the
+      executive GO before the GO). Which date is wrong, or did the stages really run out of order?
+    answer_shape: The corrected dates, or the reason the stages ran out of order in the outcome.
+    applies_to: review.stages[n].date
   - id: PIR-PUBLISHED-NO-REVIEW
     ask: >-
       The PIR is marked published but the team review or the GO review is not recorded. Which
@@ -349,5 +395,7 @@ rules:
     ask: >-
       This question is still open but the PIR is published. What is the answer, or should the
       PIR go back to review until it has one?
-    answer_shape: The recorded answer, or the status moved back.
+    answer_shape: >-
+      The recorded answer with its basis ("No: the reconciliation at 11:05 found 0 duplicates"),
+      never a bare "No", "Yes" or "see above"; or the status moved back.
     applies_to: review.open_questions[n].answer, or status
